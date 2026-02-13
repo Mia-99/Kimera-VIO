@@ -1,10 +1,6 @@
 cmake_minimum_required (VERSION 3.5)
 project(kimera_vio VERSION 1.0 LANGUAGES CXX C)
 
-# Manually set GeographicLib paths for workspace-wide install
-set(GeographicLib_INCLUDE_DIR "/workspaces/build/include")
-set(GeographicLib_LIBRARY "/workspaces/build/lib/libGeographic.so")
-
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -35,25 +31,8 @@ find_package(opengv REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(DBoW2 REQUIRED)
 find_package(KimeraRPGO REQUIRED)
-# GeographicLib is required by gtsam_unstable
-set(CMAKE_PREFIX_PATH "/workspaces/build" ${CMAKE_PREFIX_PATH})
-find_package(GeographicLib REQUIRED)
 # Fallback to manually set paths if not found
 
-if(NOT GeographicLib_LIBRARIES)
-    set(GeographicLib_LIBRARIES "${GeographicLib_LIBRARY}")
-endif()
-if(NOT GeographicLib_INCLUDE_DIRS)
-    set(GeographicLib_INCLUDE_DIRS "${GeographicLib_INCLUDE_DIR}")
-endif()
-if(GeographicLib_LIBRARY_DIRS)
-  link_directories(${GeographicLib_LIBRARY_DIRS})
-else()
-  link_directories("/workspaces/build/lib")
-endif()
-if(GeographicLib_LIBRARY_DIRS)
-  link_directories(${GeographicLib_LIBRARY_DIRS})
-endif()
 # Pangolin is optional
 find_package(Pangolin QUIET)
 
@@ -180,13 +159,6 @@ target_link_libraries(${PROJECT_NAME}
     opengv
 )
 
-# Link GeographicLib if found (required by gtsam_unstable)
-if(TARGET GeographicLib::GeographicLib_SHARED)
-  # Use the imported target directly for best compatibility
-  target_link_libraries(${PROJECT_NAME} PUBLIC GeographicLib::GeographicLib_SHARED)
-elseif(GeographicLib_LIBRARIES)
-  target_link_libraries(${PROJECT_NAME} PUBLIC ${GeographicLib_LIBRARIES})
-endif()
 target_include_directories(${PROJECT_NAME}
   PUBLIC
     ${DBoW2_INCLUDE_DIRS}
@@ -194,7 +166,6 @@ target_include_directories(${PROJECT_NAME}
     ${GFLAGS_INCLUDE_DIRS}
     ${GLOG_INCLUDE_DIRS}
     ${GTSAM_INCLUDE_DIR}
-    ${GeographicLib_INCLUDE_DIR}
     $<BUILD_INTERFACE:${CMAKE_CURRENT_LIST_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
