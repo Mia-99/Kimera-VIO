@@ -1,6 +1,12 @@
 [workspace]
 authors = ["Mike Xiangyu Liu <liu.xiangyu@ucy.ac.cy>"]
-channels = ["robostack-noetic", "conda-forge"]
+channels = [
+  "rapidsai-nightly",
+  "conda-forge",
+  "nvidia",
+  "rapidsai",
+  "meta-forge",
+]
 name = "kimera_noetic_ws"
 platforms = ["linux-64"]
 version = "0.1.0"
@@ -8,13 +14,683 @@ version = "0.1.0"
 [activation]
 scripts = ["/opt/ros/noetic/setup.sh", "devel/setup.sh"]
 
+[activation.env]
+LD_LIBRARY_PATH = "$LD_LIBRARY_PATH:/usr/lib/x86_64-linux-gnu:/usr/local/lib:${PIXI_PROJECT_ROOT}/.pixi/envs/${PIXI_ENVIRONMENT_NAME}/lib:/workspaces/src/onnxruntime-linux-x64-gpu-1.22.0/lib"
+FAISS_CMAKE_ARGS = "-DFAISS_ENABLE_GPU=ON -DFAISS_ENABLE_PYTHON=ON -DFAISS_ENABLE_CUVS=ON -Dcuvs_DIR=/workspaces/.pixi/envs/default/lib/cmake/cuvs -DBUILD_TESTING=OFF"
+LIBGL_ALWAYS_SOFTWARE = "1"
+KIMERA_OUTPUT_PATH = "/workspaces/src/Kimera-VIO-ROS/output_logs"
+CUDA_LAUNCH_BLOCKING = "1"
+CUDA_HOME = "/usr/local/cuda"
+DATASETS= "/datasets"
+DATASETS_FPV= "${DATASETS}/fpv_racing"
+
+[tasks.build-faiss]
+cwd = "src/faiss"
+cmd = [
+  "cmake",
+  "-B",
+  "build",
+  "-DFAISS_ENABLE_GPU=ON",
+  "-DFAISS_ENABLE_PYTHON=OFF",
+  "-DBUILD_SHARED_LIBS=ON",
+  "-DCMAKE_BUILD_TYPE=Release",
+  "-DBUILD_TESTING=OFF",
+  "-DFAISS_ENABLE_CUVS=OFF",
+  "-DFAISS_ENABLE_EXAMPLES=OFF",
+  "-DFAISS_ENABLE_DOCS=OFF",
+  "-DFAISS_ENABLE_C_API=OFF",
+  "-DCMAKE_CUDA_ARCHITECTURES=89",
+  # "-DCMAKE_CUDA_COMPILER=/workspaces/.pixi/envs/default/bin/nvcc",
+  "-G",
+  "Ninja",
+  "&&",
+  "cmake",
+  "--build",
+  "build",
+  "&&",
+  "sudo",
+  "cmake",
+  "--install",
+  "build",
+]
+
 [tasks]
 clone-src = { cmd = "mkdir -p src && git clone git@github.com:MIT-SPARK/Kimera-VIO-ROS.git src/Kimera-VIO-ROS && vcs import src < src/Kimera-VIO-ROS/install/kimera_vio_ros_ssh.rosinstall" }
-catkin-config = { cmd = "catkin config --merge-devel -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_CXX_FLAGS=\"-Wno-error=unused-but-set-variable -Wno-error=deprecated-copy\" -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache"  }
-build ={ cmd = "catkin build" }
-build-gtsam = { cmd = "cd src/gtsam && mkdir -p build && cd build && cmake -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_POSE3_EXPMAP=ON -DGTSAM_ROT3_EXPMAP=ON -DGTSAM_TANGENT_PREINTEGRATION=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF .." }
+config = { cmd = [
+  "catkin",
+  "config",
+  "--merge-devel",
+  "-DCMAKE_BUILD_TYPE=Release",
+  "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+  "-DCMAKE_CXX_FLAGS=-Wno-error=unused-but-set-variable -Wno-error=deprecated-copy",
+  "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+  "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+  "-DCMAKE_C_COMPILER=gcc",
+  "-DCMAKE_CXX_COMPILER=g++",
+  "-DKIMERA_BUILD_TESTS=OFF",
+  "-Donnxruntime_DIR=/workspaces/src/onnxruntime-linux-x64-gpu-1.22.0",
+  "-DCUBLAS_DIR=/usr/local/cuda",
+  "-Dfaiss_DIR=/workspaces/.pixi/envs/default/lib/cmake/faiss",
+  # "-DCMAKE_CUDA_COMPILER=/workspaces/.pixi/envs/default/bin/nvcc",
+] }
+build-gtsam = { cmd = "cd src/gtsam && mkdir -p build && cd build && cmake -DCMAKE_EXPORT_COMPILE_COMMANDS=1 -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DGTSAM_USE_SYSTEM_METIS=ON -DGTSAM_BUILD_UNSTABLE=ON -DGTSAM_USE_SYSTEM_EIGEN=ON -DGTSAM_POSE3_EXPMAP=ON -DGTSAM_ROT3_EXPMAP=ON -DGTSAM_TANGENT_PREINTEGRATION=OFF -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -G Ninja -DGTSAM_BUILD_TESTS=OFF -DGTSAM_BUILD_EXAMPLES_ALWAYS=OFF -DGTSAM_WITH_TBB=ON .. && ninja && sudo ninja install" }
+clean-ws = { cmd = "catkin clean -y" }
 rviz = { cmd = "rviz" }
 roscore = { cmd = "roscore" }
 rqt = { cmd = "rqt --force-discover" }
 kmr-rviz = { cmd = "rviz -d $(rospack find kimera_vio_ros)/rviz/kimera_vio_euroc.rviz" }
-kmr-euroc = { cmd = "roslaunch kimera_vio_ros kimera_vio_ros_euroc.launch online:=true" }
+download-rerun = { cmd = "cd src && wget https://github.com/rerun-io/rerun/releases/download/0.28.2/rerun_cpp_sdk.zip && unzip rerun_cpp_sdk.zip && rm rerun_cpp_sdk.zip" }
+build-kmr = { cmd = "catkin build kimera_rpgo online_fgo_core kimera_vio kimera_vio_ros pose_graph_tools_ros" }
+build-code = { cmd = "catkin build kimera_distributed kimera_vio_ros dpgo_ros" }
+play-euroc-m1 = { cmd = 'cd "$DATASETS"/euroc && rosbag play --clock -s 43 MH_01_easy.bag' }
+play-euroc-m2 = { cmd = 'cd "$DATASETS"/euroc && rosbag play --clock -s 30 MH_02_easy.bag' }
+play-euroc-m4 = { cmd = 'cd "$DATASETS"/euroc && rosbag play --clock -s 15 MH_04_difficult.bag' }
+play-jackal = { cmd = 'cd "$DATASETS" && rosbag play --clock -s 20 10_14_acl_jackal.bag' }
+play-square1 = { cmd = 'cd "$DATASETS"/S3E/Square1 && rosbag play --clock -s 0 square1.bag' }
+play-square2 = { cmd = 'cd "$DATASETS"/S3E/Square2 && rosbag play --clock -s 0 square2.bag' }
+play-playground1 = { cmd = 'cd "$DATASETS"/S3E && rosbag play --clock -s 0 playground1.bag' }
+play-library1 = { cmd = 'cd "$DATASETS"/S3E && rosbag play --clock -s 0 library1.bag' }
+play-graco-a8 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 aerial-08-25m.bag' }
+play-graco-a7 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 aerial-07-25m.bag' }
+play-graco-a5 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 aerial-05-40m.bag' }
+play-graco-a6 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 aerial-06-20m.bag' }
+play-graco-g1 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 ground-01.bag' }
+play-graco-g2 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 ground-02.bag' }
+play-graco-g3 = { cmd = 'cd "$DATASETS"/graco && rosbag play --clock -s 0 ground-03.bag' }
+play-hilti-01 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp01_construction_ground_level.bag' }
+play-hilti-04 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp04_construction_upper_level.bag' }
+play-hilti-05 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp05_construction_upper_level_2.bag' }
+play-hilti-06 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp06_construction_upper_level_3.bag' }
+play-hilti-09 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp09_cupola.bag' }
+play-hilti-10 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp10_cupola_2.bag' }
+play-hilti-14 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp14_basement_2.bag' }
+play-hilti-16 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp16_attic_to_upper_gallery_2.bag' }
+play-hilti-18 = { cmd = 'cd "$DATASETS"/hilti && rosbag play --clock -s 0 exp18_corridor_lower_gallery_2.bag' }
+play-fpv-in-fwd3 = { cmd = 'cd "$DATASETS_FPV" && rosbag play --clock -s 25 indoor_forward_3_davis_with_gt.bag' }
+play-fpv-out-fwd1 = { cmd = 'cd "$DATASETS_FPV" && rosbag play --clock -s 25 outdoor_forward_1_snapdragon_with_gt.bag' }
+play-fpv-out-fwd3 = { cmd = 'cd "$DATASETS_FPV" && rosbag play --clock -s 32 outdoor_forward_3_snapdragon_with_gt.bag' }
+play-fpv-out-fwd5 = { cmd = 'cd "$DATASETS_FPV" && rosbag play --clock -s 45 outdoor_forward_5_snapdragon_with_gt.bag' }
+play-fpv-split = { cmd = 'cd "$DATASETS_FPV" && rosbag play --clock -s 0 race_1.bag' }
+play-tumvi-c4 = { cmd = 'cd "$DATASETS"/tum_vi/ros && rosbag play --clock -s 0 dataset-corridor4_512_16.bag' }
+play-tumvi-m2 = { cmd = 'cd "$DATASETS"/tum_vi/ros && rosbag play --clock -s 30 dataset-magistrale2_512_16.bag' }
+play-loris-cafe1 = { cmd = 'cd "$DATASETS"/loris/cafe1-1_2-rosbag/uncompressed && rosbag play --clock -s 0 vins1.bag' }
+play-nc-05 = { cmd = 'cd "$DATASETS"/new_college/05_quad_with_dynamics && rosbag play --clock -s 0 05.bag' }
+play-nc-01 = { cmd = 'cd "$DATASETS"/new_college/01_short_experiment && rosbag play --clock -s 0 05.bag' }
+play-spires-church = { cmd = 'cd "$DATASETS"/spires/christchurch && rosbag play --clock -s 0 church.bag /tf:= /tf_static:=' }
+download-onnx = { cmd = 'wget https://codeload.github.com/microsoft/onnxruntime/zip/refs/tags/v1.22.0' }
+jupyter = { cmd = 'jupyter lab' }
+setup-cuda = "sudo nvidia-cuda-mps-control -d && ps aux | grep nvidia-cuda-mps"
+
+[tasks.evo-ape]
+cmd = "evo_ape tum {{ gt }} $KIMERA_OUTPUT_PATH/{{ config }}/results/{{ method }}.txt -vap --plot_mode=xy --t_max_diff=0.2 --save_results $KIMERA_OUTPUT_PATH/{{ config }}/results/{{ method }}.zip"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/aerial-07-25m.txt" },
+  { "arg" = "method", "default" = "leSLAM" },
+]
+
+[tasks.evo-rpe]
+cmd = "evo_rpe tum {{ gt }}  $KIMERA_OUTPUT_PATH/{{ config }}/results/{{ method }}.txt -vap --plot_mode=xy --delta=5 --delta_unit=m --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/aerial-07-25m.txt" },
+  { "arg" = "method", "default" = "leSLAM" },
+]
+
+[tasks.evo-traj]
+cmd = "evo_traj tum $KIMERA_OUTPUT_PATH/{{ config }}/results/leVIO.txt $KIMERA_OUTPUT_PATH/{{ config }}/results/leSLAM.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot $KIMERA_OUTPUT_PATH/{{ config }}/results/evo.png --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a7" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/aerial-07-25m.txt" },
+]
+
+[tasks.evo-graco-g1-all]
+cmd = "pixi run evo-ape {{ config }} {{ gt }} Kimera && pixi run evo-ape {{ config }} {{ gt }} ORB-SLAM3 && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} VINS-Fusion && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-ape {{ config }} {{ gt }} leVIO"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g1" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g1/gt.txt" },
+]
+
+[tasks.plot-graco-g2-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/GrAcoGndMonoXfeat/g2/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt ORB-SLAM3.txt VINS-Fusion.txt Kimera.txt leVIO.txt leSLAM.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot evo_all.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g2" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g2/gt.txt" },
+]
+
+[tasks.plot-graco-g1-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/GrAcoGndMonoXfeat/g1/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt ORB-SLAM3.txt VINS-Fusion.txt Kimera.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot evo_all.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g1" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g1/gt.txt" },
+]
+
+[tasks.plot-graco-a5-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/GrAcoMonoXfeat/a5/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt ORB-SLAM3.txt VINS-Fusion.txt Kimera.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot a5.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a5" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/a5/gt.txt" },
+]
+
+[tasks.plot-graco-a7-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/GrAcoMonoXfeat/a7/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt ORB-SLAM3.txt VINS-Fusion.txt Kimera.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot a7.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a7" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/a7/gt.txt" },
+]
+
+[tasks.plot-hilti-16-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/HiltiMonoXfeat/16/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt --ref={{ gt }} -vap --plot_mode=xyz --save_plot 16_xyz.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/16" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/16/gt.txt" },
+]
+
+[tasks.plot-hilti-14-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/HiltiMonoXfeat/14/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot 14.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/14" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/14/gt.txt" },
+]
+
+[tasks.plot-hilti-10-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/HiltiMonoXfeat/10/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt -vp --plot_mode=xyz --save_plot 10.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/10" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/10/gt.txt" },
+]
+
+[tasks.plot-hilti-04-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/HiltiMonoXfeat/04/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt VINS-Fusion\\(Stereo\\).txt Kimera\\(Mono\\).txt --ref={{ gt }} -vap --plot_mode=xy --save_plot 04.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/04" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/04/gt.txt" },
+]
+
+[tasks.plot-hilti-06-all]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/HiltiMonoXfeat/06/results"
+cmd = "evo_traj tum leVIO.txt leSLAM.txt Kimera\\(Stereo\\).txt --ref={{ gt }} -vap --plot_mode=xy --save_plot 04.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/06" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/06/gt.txt" },
+]
+
+[tasks.evo-hilti-04]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/04" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/04/gt.txt" },
+]
+
+[tasks.plot-graco-g2-ablation]
+cwd = "/workspaces/src/Kimera-VIO-ROS/output_logs/GrAcoGndMonoXfeat/g2/results"
+cmd = "evo_traj tum \"leSLAM(no RM)\".txt leSLAM.txt Kimera.txt --ref={{ gt }} -vap --plot_mode=xy --save_plot 04_ablation.eps --t_max_diff=0.2 --n_to_align=100"
+args = [
+  { "arg" = "config", "default" = "GracoGndMonoXfeat/g2" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g2/gt.txt" },
+]
+
+[tasks.evo-hilti-05]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/05" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/exp_05_construction_upper_level_2_imu.txt" },
+]
+
+[tasks.evo-hilti-10]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/10" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/exp10_cupola_2_imu_3dof.txt" },
+]
+
+[tasks.evo-hilti-14]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/14" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/exp14_basement_2_imu.txt" },
+]
+
+[tasks.evo-hilti-06]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/06" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/exp_06_construction_upper_level_3_imu.txt" },
+]
+
+[tasks.evo-hilti-16]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "HiltiMonoXfeat/16" },
+  { "arg" = "gt", "default" = "/datasets_extra/hilti/exp16_attic_to_upper_gallery_2_imu.txt" },
+]
+
+[tasks.evo-graco-g1]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g1" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g1/gt.txt" },
+]
+
+[tasks.evo-graco-g2]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g2" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/g2/gt.txt" },
+]
+
+[tasks.evo-graco-g3]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoGndMonoXfeat/g3" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/ground-03.txt" },
+]
+
+
+[tasks.evo-graco-a5]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a5" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/a5/gt.txt" },
+]
+
+[tasks.evo-graco-a7]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a7" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/aerial-07-25m.txt" },
+]
+
+[tasks.evo-graco-a8]
+cmd = "pixi run evo-traj {{ config }} {{ gt }} && pixi run evo-ape {{ config }} {{ gt }} leVIO && pixi run evo-ape {{ config }} {{ gt }} leSLAM && pixi run evo-rpe {{ config }} {{ gt }} leVIO && pixi run evo-rpe {{ config }} {{ gt }} leSLAM"
+args = [
+  { "arg" = "config", "default" = "GrAcoMonoXfeat/a8" },
+  { "arg" = "gt", "default" = "/datasets_extra/graco/a8/gt.txt" },
+]
+
+[tasks.evo-traj-fpv-out-fwd3]
+cmd = "cd src/Kimera-VIO-ROS/output_logs/{{ exp }} && evo_traj euroc traj_vio.csv --ref=traj_gt.csv -vap --plot_mode=xy --save_plot 04.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "exp", "default" = "FpvOutFwdMono" },
+]
+
+[tasks.evo-ape-fpv-out-fwd3]
+cmd = "cd src/Kimera-VIO-ROS/output_logs/{{ exp }} && evo_traj euroc traj_gt.csv --save_as_tum && evo_traj euroc traj_vio.csv --save_as_tum && evo_ape tum traj_gt.tum traj_vio.tum -vap --plot_mode=xy --save_plot 04.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "exp", "default" = "FpvOutFwdMono" },
+]
+
+[tasks.evo-rpe-fpv-out-fwd3]
+cmd = "cd src/Kimera-VIO-ROS/output_logs/{{ exp }} && evo_traj euroc traj_gt.csv --save_as_tum && evo_traj euroc traj_vio.csv --save_as_tum && evo_rpe tum traj_gt.tum traj_vio.tum -vap --plot_mode=xy --save_plot 04.eps --t_max_diff=0.2"
+args = [
+  { "arg" = "exp", "default" = "FpvOutFwdMono" },
+]
+
+[tasks.uzh-rpg-fpv-out-fwd3]
+cmd = "cd src/Kimera-VIO-ROS/output_logs/{{ exp }} && evo_traj euroc traj_gt.csv --save_as_tum && evo_traj euroc traj_vio.csv --save_as_tum && python3 /workspaces/src/rpg_trajectory_evaluation/scripts/analyze_trajectory_single.py /workspaces/src/Kimera-VIO-ROS/output_logs/{{ exp }} --plot --rel_distances 40 60 80 100 120"
+args = [
+  { "arg" = "exp", "default" = "FpvOutFwdMono" },
+]
+
+[tasks.evo-euroc-m2]
+depends-on = [
+  { "task" = "evo-ape", "args" = [
+    "EurocMonoXfeat/m2",
+    "/datasets/euroc/MH_02_easy/state_groundtruth_estimate0/gt.txt",
+  ] },
+  { "task" = "evo-rpe", "args" = [
+    "EurocMonoXfeat/m2",
+    "/datasets/euroc/MH_02_easy/state_groundtruth_estimate0/gt.txt",
+  ] },
+]
+
+[tasks.evo-euroc-m4]
+depends-on = [
+  { "task" = "evo", "args" = [
+    "ape",
+    "EurocMonoXfeat/m4",
+    "/datasets/euroc/MH_04_difficult/state_groundtruth_estimate0/gt.txt",
+  ] },
+  { "task" = "evo", "args" = [
+    "rpe",
+    "EurocMonoXfeat/m4",
+    "/datasets/euroc/MH_04_difficult/state_groundtruth_estimate0/gt.txt",
+  ] },
+]
+
+[tasks.kmr-euroc]
+cmd = "roslaunch kimera_vio_ros kimera_vio_ros_euroc_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "M4" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "false" },
+]
+
+[tasks.kmr-jackal]
+cmd = "roslaunch kimera_vio_ros kimera_vio_d455_xfeat.launch online:=true verbosity:={{ v }} robot_name:={{ robot }} camera_name:=forward debug:={{ debug }}"
+args = [
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+  { "arg" = "robot", "default" = "acl_jackal" },
+]
+
+[tasks.kmr-ee]
+cmd = "roslaunch kimera_vio_ros kimera_vio_eagle_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.kmr-alpha]
+cmd = "roslaunch kimera_vio_ros kimera_vio_s3e_alpha_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.kmr-bob]
+cmd = "roslaunch kimera_vio_ros kimera_vio_s3e_bob_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.de-alpha-stereo]
+cmd = "roslaunch kimera_vio_ros kimera_vio_s3e_alpha_xfeat.launch online:=true config_type:=S3EAlphaStereoXfeat use_lcd:=2 verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.de-bob-stereo]
+cmd = "roslaunch kimera_vio_ros kimera_vio_s3e_bob_xfeat.launch online:=true config_type:=S3EBobStereoXfeat use_lcd:=0 verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.de-graco-stereo]
+cmd = "roslaunch kimera_vio_ros kimera_vio_graco_xfeat_stereo.launch online:=true use_lcd:=2 verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.de-graco-gnd-stereo]
+cmd = "roslaunch kimera_vio_ros kimera_vio_graco_gnd_xfeat_stereo.launch online:=true use_lcd:=2 verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.ct-kmr-euroc-mono]
+cmd = "roslaunch kimera_vio_ros kimera_vio_ros_euroc_mono.launch online:=true use_lcd:=false"
+
+[tasks.ct-kmr-fpv-out-fwd-mono]
+cmd = "roslaunch kimera_vio_ros kimera_vio_ros_fpv_out_fwd.launch online:=true use_lcd:=false"
+
+[tasks.kmr-graco]
+cmd = "roslaunch kimera_vio_ros kimera_vio_graco_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "a5" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.kmr-graco-gnd]
+cmd = "roslaunch kimera_vio_ros kimera_vio_graco_gnd_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "g1" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.kmr-hilti]
+cmd = "roslaunch kimera_vio_ros kimera_vio_hilti_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "a5" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.kmr-spires]
+cmd = "roslaunch kimera_vio_ros kimera_vio_spires_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "church" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.kmr-nc]
+cmd = "roslaunch kimera_vio_ros kimera_vio_nc_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "05" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.kmr-fpv-out-fwd]
+cmd = "roslaunch kimera_vio_ros kimera_vio_fpv_out_fwd_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.kmr-fpv-split]
+cmd = "roslaunch kimera_vio_ros kimera_vio_fpv_split_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.kmr-tumvi]
+cmd = "roslaunch kimera_vio_ros kimera_vio_tum_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }}"
+args = [{ "arg" = "v", "default" = "0" }, { "arg" = "debug", "default" = "0" }]
+
+[tasks.kmr-loris]
+cmd = "roslaunch kimera_vio_ros kimera_vio_loris_xfeat.launch online:=true verbosity:={{ v }} debug:={{ debug }} seq:={{ seq }}"
+args = [
+  { "arg" = "seq", "default" = "caf1" },
+  { "arg" = "v", "default" = "0" },
+  { "arg" = "debug", "default" = "0" },
+]
+
+[tasks.xfeat-example]
+depends-on = [{ "task" = "build", "args" = ["xfeat-cpp"] }]
+cmd = "cd devel/bin && ./xfeat_example $PIXI_PROJECT_ROOT/src/xfeat-cpp/image $PIXI_PROJECT_ROOT/src/xfeat-cpp/onnx_model 0.5 2"
+
+[tasks.xfeat-nms]
+depends-on = [{ "task" = "build", "args" = ["xfeat-cpp"] }]
+cmd = "cd devel/bin && ./feature_nms_example $PIXI_PROJECT_ROOT/src/xfeat-cpp/image/sample1.jpg $PIXI_PROJECT_ROOT/src/xfeat-cpp/onnx_model 0.5 2"
+
+[tasks.xfeat-faiss-example]
+depends-on = [{ "task" = "build", "args" = ["xfeat-cpp"] }]
+cmd = "cd devel/bin && ./batch_match_example /datasets/euroc/MH_01_easy/mav0/cam0/data $PIXI_PROJECT_ROOT/src/xfeat-cpp/onnx_model"
+
+[tasks.build]
+depends-on = ["config"]
+args = [{ "arg" = "package", "default" = "" }]
+cmd = "catkin build {{ package }} "
+
+[tasks.build-rerun]
+cmd = "cd src/rerun_cpp_sdk && mkdir -p build && cd build && cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -G Ninja .. && ninja && sudo ninja install"
+
+[tasks.build-all]
+depends-on = ["build-gtsam", "build-rerun", "config", "build-kmr"]
+cmd = ["echo 'Built Kimera VIO ROS workspace.'"]
+
+[tasks.export-lg]
+args = [
+  { "arg" = "width", "default" = "640" },
+  { "arg" = "height", "default" = "480" },
+  { "arg" = "top_k", "default" = "2000" },
+]
+cmd = [
+  "cd",
+  "src/accelerated_features",
+  "&&",
+  "python",
+  "export.py",
+  "--xfeat_only_lighterglue",
+  "--width={{ width }}",
+  "--height={{ height }}",
+  "--top_k={{ top_k }}",
+  "--opset=18",
+  "--export_path=lg_{{ width }}x{{ height }}_{{ top_k }}.onnx",
+]
+
+[tasks.export-lg-dynamic]
+args = [
+  { "arg" = "width", "default" = "640" },
+  { "arg" = "height", "default" = "480" },
+]
+cmd = [
+  "cd",
+  "src/accelerated_features",
+  "&&",
+  "python",
+  "export.py",
+  "--xfeat_only_lighterglue",
+  "--width={{ width }}",
+  "--height={{ height }}",
+  "--opset=18",
+  "--export_path=lg_{{ width }}x{{ height }}_dyn.onnx",
+  "--dynamic",
+]
+
+
+[tasks.extract-netvlad-desc]
+depends-on = [{ "task" = "build", "args" = ["xfeat-cpp"] }]
+args = [
+  { "arg" = "image_folder", "default" = "/datasets_extra/gsv_cities/Images" },
+  { "arg" = "output_desc_file", "default" = "$PIXI_PROJECT_ROOT/src/xfeat-cpp/faiss.index.desc.bin" },
+  { "arg" = "model_folder", "default" = "$PIXI_PROJECT_ROOT/src/xfeat-cpp/onnx_model" },
+]
+cmd = [
+  "cd",
+  "build/xfeat-cpp/scripts",
+  "&&",
+  "extract_netvlad_desc",
+  "{{ image_folder }}",
+  "{{ output_desc_file }}",
+  "{{ model_folder }}",
+]
+
+[tasks.train-faiss-ivf]
+depends-on = [{ "task" = "build", "args" = ["xfeat-cpp"] }]
+args = [
+  { "arg" = "mode", default = "ivfflat" },
+  { "arg" = "data_file", "default" = "$PIXI_PROJECT_ROOT/src/xfeat-cpp/faiss.index.desc.bin" },
+  { "arg" = "output_index_file", "default" = "$PIXI_PROJECT_ROOT/src/xfeat-cpp/onnx_model/faiss" },
+]
+cmd = [
+  "cd",
+  "build/xfeat-cpp/scripts",
+  "&&",
+  "train_faiss_ivfflat",
+  "{{ data_file }}",
+  "{{ output_index_file }}",
+  "{{ mode }}",
+  "0",
+]
+
+[tasks.build-kimera-multi]
+depends-on = [{ "task" = "build", "args" = ["kimera_multi"] }]
+cmd = ["echo 'Built Kimera Multi package.'"]
+
+[tasks.code-s3e]
+cmd = "roslaunch kimera_multi code_slam_double.launch"
+
+[tasks.code-graco]
+cmd = "roslaunch kimera_multi code_slam_double_graco.launch"
+
+[tasks.code-graco-3]
+cmd = "roslaunch kimera_multi code_slam_three_graco.launch"
+
+[tasks.code-graco-4]
+cmd = "roslaunch kimera_multi code_slam_four_graco.launch"
+
+[tasks.code-graco-12]
+cmd = "roslaunch kimera_multi code_slam_graco_12.launch"
+
+[tasks.code-graco-34]
+cmd = "roslaunch kimera_multi code_slam_graco_34.launch"
+
+[tasks.code-graco-gnd-123]
+cmd = "roslaunch kimera_multi code_slam_three_graco_gnd.launch"
+
+[tasks.code-graco-gnd-156]
+cmd = "roslaunch kimera_multi code_slam_graco_gnd_156.launch"
+
+[tasks.code-graco-gnd-2345]
+cmd = "roslaunch kimera_multi code_slam_graco_gnd_2345.launch"
+
+[tasks.cbs]
+cwd = "/workspaces/build/cbs/examples"
+cmd = [
+  # "gdb", "--args",
+  "./dpgo_g2o",
+  "--parallel=false",
+  "--dataset",
+  "{{dataset_dir}}/{{dataset}}",
+  "--output_dir",
+  "{{output_dir}}",
+  "--num_robots",
+  "{{nr}}",
+  "--step_size",
+  "10000",
+  "--comm",
+  "{{comm}}",
+  "--d_reset",
+  "{{d_reset}}",
+  "--contraction_alpha",
+  "{{contraction_alpha}}",
+  "--max_it",
+  "100",
+  "--stop",
+  "--visualize",
+  # "--anchor_first_key",
+  "--gamma",
+  "{{gamma}}",
+  "--max_pose_it",
+  "20",
+  # "--plot_detail_progress",
+  "--residual_epsilon",
+  "1e-5",
+]
+args = [
+  { arg = "dataset", default = "input_MITb_g2o.g2o" },
+  { arg = "nr", default = "5" },
+  { arg = "dataset_dir", default = "/workspaces/src/cbs/data" },
+  { arg = "output_dir", default = "output" },
+  { arg = "d_reset", default = "0.1" },
+  { arg = "contraction_alpha", default = "0.1" },
+  { arg = "gamma", default = "-0.1" },
+  { arg = "comm", default = "full" },
+]
+
+[dependencies]
+python = "3.11.*"
+pip = ">=25.2,<26"
+empy = ">=3.3.4,<4"
+catkin_pkg = ">=1.0.0,<2"
+pycryptodomex = ">=3.23.0,<4"
+gnupg = ">=2.5.12,<3"
+rospkg = ">=1.6.0,<2"
+pyqt = ">=5.15.11,<6"
+# git = "*"
+cmake = "3.30.*"
+zellij = ">=0.43.1,<0.44"
+evo = ">=1.34.2,<2"
+pyqt6 = ">=6.8.1,<7"
+
+# cuvs = ">=25.12.0a76,<26"
+# cuda = ">=12.9.1,<13"
+
+[pypi-dependencies]
+tqdm = "*"
+imageio = "*"
+onnxsim = "*"
+torch = { version = "*", index = "https://download.pytorch.org/whl/cu129" }
+torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu129" }
+opencv-python = "*"
+pafy = "*"
+youtube-dl = "*"
+scipy = "*"
+pandas = "*"
+easydict = "*"
+matplotlib = "*"
+h5py = "*"
+scikit-image = "*"
+timm = "==0.5.4"
+einops = "*"
+tensorrt-cu12 = "==10.13.0.35"
+# trimesh = "*"
+# joblib = "*"
+# open3d = "*"
+# transformations = "*"
+# onnxruntime-gpu = "*"
+
+[system-requirements]
+cuda = "12"

@@ -26,6 +26,9 @@
 		},
 		{
 			"path": "../../XFeat-Image-Matching-ONNX-Sample"
+		},
+		{
+			"path": "../../pixi.toml"
 		}
 	],
 	"settings": {}

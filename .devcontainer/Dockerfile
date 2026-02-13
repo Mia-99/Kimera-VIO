@@ -16,7 +16,8 @@ RUN --mount=type=cache,target=/var/cache/apt \
     ros-$ROS_DISTRO-realsense2-camera \
     ros-$ROS_DISTRO-rqt-graph \
     ros-$ROS_DISTRO-rqt-tf-tree \
-    libmetis-dev libgflags-dev libgoogle-glog-dev googletest && \
+    libmetis-dev libgflags-dev libgoogle-glog-dev googletest libtbb-dev graphviz libgraphviz-dev \
+    libspdlog-dev && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -28,13 +29,34 @@ RUN --mount=type=cache,target=/var/cache/apt \
     --mount=type=cache,target=/var/lib/apt \
     apt-get update && apt-get install -y \
     python3-vcstool \
-    python3-rosdep ccache ninja-build && \
-    python3-catkin-tools \
+    python3-rosdep ccache ninja-build \
+    python3-catkin-tools && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+# install dependency of rpg_trajectory_evaluation
+RUN --mount=type=cache,target=/var/cache/apt \
+    --mount=type=cache,target=/var/lib/apt \
+    apt-get update && apt-get install -y \
+    texlive texlive-latex-extra texlive-fonts-recommended cm-super dvipng \
+    python3-pip python3-numpy python3-matplotlib python3-yaml && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
 RUN apt-get update && apt-get install -y curl bzip2 ca-certificates wget \
     && rm -rf /var/lib/apt/lists/*
+
+# install GeographicLib from source (no apt package on Ubuntu 20.04)
+RUN cd /tmp && \
+    wget https://github.com/geographiclib/geographiclib/archive/refs/tags/v2.4.tar.gz && \
+    tar xzf v2.4.tar.gz && \
+    cd geographiclib-2.4 && \
+    mkdir build && cd build && \
+    cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local && \
+    make -j$(nproc) && \
+    make install && \
+    ldconfig && \
+    rm -rf /tmp/geographiclib-2.4 /tmp/v2.4.tar.gz
 
 # create user
 RUN groupadd --gid $USER_UID $USERNAME && \
