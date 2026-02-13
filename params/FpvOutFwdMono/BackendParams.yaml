@@ -1,0 +1,219 @@
+%YAML:1.0
+
+# Backend modality for regular VIO
+# 0: Structureless factors only, 4: SPR pipeline
+backend_modality: 0
+
+
+#INITIALIZATION PARAMETERS
+autoInitialize: 1
+roundOnAutoInitialize: 0
+initialPositionSigma: 1e-05
+initialRollPitchSigma: 0.174533 # 10.0/180.0*M_PI
+initialYawSigma: 0.001
+initialVelocitySigma: 0.001
+initialAccBiasSigma: 0.0001
+initialGyroBiasSigma: 0.001
+
+# VISION PARAMETERS ###########################################################
+## Smart Factors ##
+#
+# How to linearize the factor:
+# 0: Hessian, 1: Implicit Schur, 2:Jacobian_Q, 3:Jacobian_SVD
+linearizationMode: 0
+# How to manage degeneracy
+# 0: Ignore degeneracy, 1: Zero on degeneracy, 2: handle infinity
+degeneracyMode: 1
+# rankTolerance: threshold to decide whether triangulation is result.degenerate
+# (the rank is the number of singular values of the triangulation matrix which
+# are larger than rankTolerance)
+rankTolerance: 1
+# /** landmarkDistanceThreshold
+#   * if the landmark is triangulated at distance larger than this,
+#   * result is flagged as degenerate.
+#   */
+landmarkDistanceThreshold: 500
+
+# DynamicOutlierRejection:
+#  /**
+#   * If this is nonnegative the we will check if the average reprojection error
+#   * is smaller than this threshold after triangulation, otherwise result is
+#   * flagged as degenerate.
+#   */
+outlierRejection: 3
+# ///< threshold to decide whether to re-triangulate
+retriangulationThreshold: 0.001
+
+## Noise models ##
+smartNoiseSigma: 5.0
+monoNoiseSigma: 5
+monoNormType: 2
+monoNormParam: 4.6851
+stereoNoiseSigma: 3
+stereoNormType: 2
+stereoNormParam: 4.6851
+regularityNoiseSigma: 0.03
+regularityNormType: 1
+regularityNormParam: 0.04
+
+## Between Stereo Factors ##
+addBetweenStereoFactors: 0
+betweenRotationPrecision: 0 # Inverse of variance.
+betweenTranslationPrecision: 100 # 1/(0.1*0.1)
+
+# OPTIMIZATION PARAMETERS #####################################################
+relinearizeThreshold: 0.01
+relinearizeSkip: 1
+zero_velocity_precision: 1000
+no_motion_position_precision: 1000
+no_motion_rotation_precision: 10000
+constant_vel_precision: 100
+numOptimize: 1
+nr_states: 15
+# number of nodes in horizon.
+keyframe_rate_hz: 5.0 # Expected keyframe rate in Hz (used to convert nr_states to smoother lag in seconds)
+# ISAM2GaussNewtonParams: continue updating the linear delta only when
+# changes are above this threshold (default: 0.001)
+wildfire_threshold: 0.001
+useDogLeg: 0
+
+## NON PARSED PARAMS ##########################################################
+#  bool enableEPI; ///< if set to true, will refine triangulation using LM
+#  /**
+#   * If this is nonnegative the we will check if the average reprojection error
+#   * is smaller than this threshold after triangulation, otherwise result is
+#   * flagged as degenerate.
+#   */
+#  double dynamicOutlierRejectionThreshold;
+
+# Method used to generate the initial guess for the pose of the keyframe
+# PoseGuessSource:
+#   IMU = 0
+#   MONO = 1
+#   STEREO = 2
+#   PNP = 3
+#   EXTERNAL_ODOM = 4
+pose_guess_source: 0
+mono_translation_scale_factor: 0.1
+
+# GRAPH TIME CENTRIC ADAPTER ################################################
+use_graph_time_centric: 1
+
+# Kimera-specific parameters for GraphTimeCentric (novel features not in standard VioBackend)
+kimera:
+  # ============================================================================
+  # GP MOTION PRIORS
+  # ============================================================================
+  # Adds smoothness constraints on trajectory using Gaussian Process priors
+  # Requires omega (angular velocity) from gyroscope measurements
+  # 0 = disabled, 1 = enabled
+  add_gp_motion_priors: 0
+  
+  # GP Model Type - all non-Full types can be combined without interference!
+  # 0 = WNOA (White Noise on Acceleration) - simplest, uses omega only
+  # 1 = WNOJ (White Noise on Jerk) - uses omega + acceleration measurements (implemented but doesn't optimize properly)
+  # 2 = WNOJFull - WNOJ with acceleration as optimized state (not implemented)
+  # 3 = Singer - exponentially decaying acceleration model (implemented, not functional)
+  # 4 = SingerFull - Singer with acceleration as optimized state (not implemented)
+  # 5 = WNOA+WNOJ - Both WNOA and WNOJ simultaneously
+  # 6 = WNOA+Singer - WNOA plus Singer decay model
+  # 7 = WNOA+WNOJ+Singer - All three models (maximum smoothing) (implemented non functional)
+  #
+  # Why combinations work:
+  # - WNOA constrains acceleration to be white noise
+  # - WNOJ constrains jerk (acceleration derivative) to be white noise
+  # - Singer adds exponential decay constraint on acceleration
+  # These are ADDITIVE regularization terms - they don't conflict!
+  gp_model_type: 0
+  
+  # --------------------------------------------------------------------------
+  # Qc Noise Model (used by all GP prior types)
+  # --------------------------------------------------------------------------
+  # Controls process noise / trajectory smoothness
+  # Lower values = smoother trajectory, higher values = more flexibility
+  qc_gp_trans_var: 100.0 # Translation variance (m^2/s^4) - for x, y, z
+  qc_gp_rot_var: 50.0 # Rotation variance (rad^2/s^4) - for roll, pitch, yaw
+  
+  # --------------------------------------------------------------------------
+  # Singer Model Parameters (used by types 3, 4, 6, 7)
+  # --------------------------------------------------------------------------
+  # Acceleration damping matrix (ad) - diagonal values
+  # Controls how quickly acceleration decays toward zero: da/dt = -ad * a + noise
+  # Higher values = faster decay (more aggressive return to zero acceleration)
+  # Lower values = slower decay (more persistent acceleration allowed)
+  # Units: 1/s (inverse time constant)
+  ad_trans: 1.0          # Translation damping (x, y, z axes)
+  ad_rot: 2.0            # Rotation damping (roll, pitch, yaw axes)
+  
+  # --------------------------------------------------------------------------
+  # Full Variant Parameters (for future WNOJFull/SingerFull implementation)
+  # --------------------------------------------------------------------------
+  # These add acceleration as an optimized state variable (A keys)
+  # Initial sigma for acceleration state priors
+  initial_acc_sigma_trans: 0.5   # Translation acceleration sigma (m/s^2)
+  initial_acc_sigma_rot: 0.1     # Rotation acceleration sigma (rad/s^2)
+  
+  # --------------------------------------------------------------------------
+  # Omega Measurement Prior Sigma
+  # --------------------------------------------------------------------------
+  # Controls tightness of angular velocity (omega) measurement constraints
+  # Applied as unary prior factors on omega variables at each keyframe
+  # 
+  # Physical interpretation:
+  # - Gyroscope noise density σ_g ≈ 0.00016968 rad/s/√Hz (from ImuParams.yaml)
+  # - At keyframe rate (5Hz, dt=0.2s): effective sigma ≈ 0.0038 rad/s
+  # - Conservative value accounts for interpolation uncertainty
+  # 
+  # Tuning guidance:
+  # - Lower (0.005): Tight constraint, trust gyro measurements highly
+  #   → Smoother trajectory, but may cause rank deficiency during marginalization
+  # - Higher (0.05): Loose constraint, allow more omega variation
+  #   → More flexible, better numerical stability during marginalization
+  # - Recommended starting point: 0.05 rad/s (≈3°/s) for stable marginalization
+  # 
+  # Units: rad/s
+  omega_measurement_sigma: 0.05  # Default: 0.005 rad/s (tight constraint)
+
+# FACTOR GRAPH DEBUG LOGGING #################################################
+# Enable comprehensive factor graph logging when optimization fails
+# Includes: factor keys, .g2o files, .dot graph visualizations
+# Output is logged to Rerun and saved to the directory specified below
+enable_factor_graph_debug_logging: 0
+
+# Directory where factor graph debug files are saved
+# Relative to workspace root or absolute path
+factor_graph_debug_save_dir: "/workspaces/src/debug_factor_graph_logs"
+
+# Save factor graph after every N optimizations
+# Set to 1 to save after every optimization
+# Set to 10 to save every 10th optimization (reduces file count)
+# Set to 0 to disable saving (only logs to console)
+factor_graph_debug_save_interval: 5
+
+# Include SmartStereoProjectionFactors in factor graph debug output (.dot/.g2o)
+# Set to 0 to exclude visual factors from debug files (reduces file size and clutter)
+# Set to 1 to include all factors (default)
+factor_graph_debug_include_smart_factors: 0
+
+# smootherType - select which backend smoother to use:
+# 0: ISAM2 (incremental nonlinear smoother, default)
+# 1: Levenberg-Marquardt (batch nonlinear optimizer)
+# 2: Gauss-Newton (batch nonlinear optimizer)
+# 3: Dogleg (batch nonlinear optimizer)
+# NOTE: Not all options may be supported in every build.
+smootherType: 0
+
+# DEBUG OUTPUT CONTROL ########################################################
+# Control debug printing behavior for smoother diagnostics
+# Enable verbose smoother debugging (calls printSmootherInfo)
+debug_smoother: 0
+
+# Control which factor types are printed in debug output
+# Set to 0 to suppress printing, 1 to enable
+# Note: SmartFactors are very numerous and can produce large logs
+print_smart_factors: 0
+print_point_plane_factors: 1
+print_plane_priors: 1
+print_point_priors: 1
+print_linear_container_factors: 1
+
