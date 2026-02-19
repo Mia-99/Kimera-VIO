@@ -69,7 +69,7 @@ no_motion_position_precision: 1000
 no_motion_rotation_precision: 10000
 constant_vel_precision: 100
 numOptimize: 1
-nr_states: 15
+nr_states: 15 #TODO: 25
 # number of nodes in horizon.
 keyframe_rate_hz: 5.0 # Expected keyframe rate in Hz (used to convert nr_states to smoother lag in seconds)
 # ISAM2GaussNewtonParams: continue updating the linear delta only when
@@ -98,6 +98,7 @@ mono_translation_scale_factor: 0.1
 
 # GRAPH TIME CENTRIC ADAPTER ################################################
 use_graph_time_centric: 1
+non_keyframe_time_spacing: 0.18  # seconds (<=0 disables non-keyframe insertion)
 
 # Kimera-specific parameters for GraphTimeCentric (novel features not in standard VioBackend)
 kimera:
@@ -107,7 +108,7 @@ kimera:
   # Adds smoothness constraints on trajectory using Gaussian Process priors
   # Requires omega (angular velocity) from gyroscope measurements
   # 0 = disabled, 1 = enabled
-  add_gp_motion_priors: 0
+  add_gp_motion_priors: 1
   
   # GP Model Type - all non-Full types can be combined without interference!
   # 0 = WNOA (White Noise on Acceleration) - simplest, uses omega only
@@ -178,11 +179,21 @@ kimera:
 # Enable comprehensive factor graph logging when optimization fails
 # Includes: factor keys, .g2o files, .dot graph visualizations
 # Output is logged to Rerun and saved to the directory specified below
-enable_factor_graph_debug_logging: 0
+enable_factor_graph_debug_logging: 1
 
 # Directory where factor graph debug files are saved
 # Relative to workspace root or absolute path
-factor_graph_debug_save_dir: "/workspaces/src/debug_factor_graph_logs"
+factor_graph_debug_save_dir: "/workspaces/src/Kimera-VIO/debug_factor_graph_logs"
+
+# Save full graph and/or window graph on successful optimization
+# 0: disable, 1: enable
+factor_graph_debug_save_full_graph: 0
+factor_graph_debug_save_window_graph: 1
+
+# Optional separate directories for full vs window graphs
+# If unset, defaults to factor_graph_debug_save_dir
+factor_graph_debug_save_full_dir: "/workspaces/src/Kimera-VIO/debug_factor_graph_logs/full"
+factor_graph_debug_save_window_dir: "/workspaces/src/Kimera-VIO/debug_factor_graph_logs/window"
 
 # Save factor graph after every N optimizations
 # Set to 1 to save after every optimization
