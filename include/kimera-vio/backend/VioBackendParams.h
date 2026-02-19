@@ -153,6 +153,10 @@ class BackendParams : public PipelineParams {
   double mono_translation_scale_factor_ = 0.1;
   // Runtime toggle to use Graph Time Centric backend adapter
   bool use_graph_time_centric_ = true;
+
+  // Non-keyframe insertion spacing in seconds (GraphTimeCentric only).
+  // Set <= 0 to disable adding non-keyframe states.
+  double non_keyframe_time_spacing_s_ = 0.0;
   
   // Add GP motion priors between consecutive keyframe states (GraphTimeCentric only)
   // Supports multiple GP model types (see gp_model_type)
@@ -202,6 +206,10 @@ class BackendParams : public PipelineParams {
   std::string factor_graph_debug_save_dir_ = "debug_run_logs";  // Directory for saved files
   int factor_graph_debug_save_interval_ = 1;  // Save after every N optimizations (1 = every time)
   bool factor_graph_debug_include_smart_factors_ = true;  // Include SmartStereoProjectionFactors in debug output
+  bool factor_graph_debug_save_full_graph_ = true;
+  bool factor_graph_debug_save_window_graph_ = true;
+  std::string factor_graph_debug_save_full_dir_ = "debug_run_logs";
+  std::string factor_graph_debug_save_window_dir_ = "debug_run_logs";
   
   // Enable debug logging of smoother info (calls printSmootherInfo)
   // Useful for debugging optimization issues

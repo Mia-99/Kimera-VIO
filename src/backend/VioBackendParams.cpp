@@ -172,9 +172,29 @@ bool BackendParams::parseYAMLVioBackendParams(const YamlParser& yaml_parser) {
 
   // GraphTimeCentric adapter toggle
   yaml_parser.getYamlParam("use_graph_time_centric", &use_graph_time_centric_);
+  if (yaml_parser.hasParam("non_keyframe_time_spacing")) {
+    yaml_parser.getYamlParam("non_keyframe_time_spacing",
+                             &non_keyframe_time_spacing_s_);
+  }
   yaml_parser.getYamlParam("smootherType", &smootherType_);
   yaml_parser.getYamlParam("enable_factor_graph_debug_logging", &enable_factor_graph_debug_logging_);
   yaml_parser.getYamlParam("factor_graph_debug_save_dir", &factor_graph_debug_save_dir_);
+  if (yaml_parser.hasParam("factor_graph_debug_save_full_graph")) {
+    yaml_parser.getYamlParam("factor_graph_debug_save_full_graph", &factor_graph_debug_save_full_graph_);
+  }
+  if (yaml_parser.hasParam("factor_graph_debug_save_window_graph")) {
+    yaml_parser.getYamlParam("factor_graph_debug_save_window_graph", &factor_graph_debug_save_window_graph_);
+  }
+  if (yaml_parser.hasParam("factor_graph_debug_save_full_dir")) {
+    yaml_parser.getYamlParam("factor_graph_debug_save_full_dir", &factor_graph_debug_save_full_dir_);
+  } else {
+    factor_graph_debug_save_full_dir_ = factor_graph_debug_save_dir_;
+  }
+  if (yaml_parser.hasParam("factor_graph_debug_save_window_dir")) {
+    yaml_parser.getYamlParam("factor_graph_debug_save_window_dir", &factor_graph_debug_save_window_dir_);
+  } else {
+    factor_graph_debug_save_window_dir_ = factor_graph_debug_save_dir_;
+  }
   yaml_parser.getYamlParam("factor_graph_debug_save_interval", &factor_graph_debug_save_interval_);
   yaml_parser.getYamlParam("factor_graph_debug_include_smart_factors", &factor_graph_debug_include_smart_factors_);
   
@@ -250,6 +270,7 @@ bool BackendParams::equalsVioBackendParams(const BackendParams& vp2,
       (fabs(mono_translation_scale_factor_ -
             vp2.mono_translation_scale_factor_) <= tol) &&
       (use_graph_time_centric_ == vp2.use_graph_time_centric_) &&
+      (fabs(non_keyframe_time_spacing_s_ - vp2.non_keyframe_time_spacing_s_) <= tol) &&
       (fabs(keyframe_rate_hz_ - vp2.keyframe_rate_hz_) <= tol) &&
       (add_gp_motion_priors_ == vp2.add_gp_motion_priors_) &&
       (gp_model_type_ == vp2.gp_model_type_) &&
@@ -263,6 +284,10 @@ bool BackendParams::equalsVioBackendParams(const BackendParams& vp2,
       (smootherType_ == vp2.smootherType_) &&
       (enable_factor_graph_debug_logging_ == vp2.enable_factor_graph_debug_logging_) &&
       (factor_graph_debug_save_dir_ == vp2.factor_graph_debug_save_dir_) &&
+      (factor_graph_debug_save_full_graph_ == vp2.factor_graph_debug_save_full_graph_) &&
+      (factor_graph_debug_save_window_graph_ == vp2.factor_graph_debug_save_window_graph_) &&
+      (factor_graph_debug_save_full_dir_ == vp2.factor_graph_debug_save_full_dir_) &&
+      (factor_graph_debug_save_window_dir_ == vp2.factor_graph_debug_save_window_dir_) &&
       (factor_graph_debug_save_interval_ == vp2.factor_graph_debug_save_interval_) &&
       (factor_graph_debug_include_smart_factors_ == vp2.factor_graph_debug_include_smart_factors_) &&
       (debug_smoother_ == vp2.debug_smoother_) &&
@@ -346,6 +371,8 @@ void BackendParams::printVioBackendParams() const {
       mono_translation_scale_factor_,
       "Use Graph Time Centric",
       use_graph_time_centric_,
+      "Non-Keyframe Time Spacing (s)",
+      non_keyframe_time_spacing_s_,
       "Keyframe Rate Hz",
       keyframe_rate_hz_,
       "Add GP Motion Priors",
@@ -372,6 +399,14 @@ void BackendParams::printVioBackendParams() const {
       enable_factor_graph_debug_logging_,
       "Factor Graph Debug Save Dir",
       factor_graph_debug_save_dir_,
+      "Factor Graph Debug Save Full Graph",
+      factor_graph_debug_save_full_graph_,
+      "Factor Graph Debug Save Window Graph",
+      factor_graph_debug_save_window_graph_,
+      "Factor Graph Debug Save Full Dir",
+      factor_graph_debug_save_full_dir_,
+      "Factor Graph Debug Save Window Dir",
+      factor_graph_debug_save_window_dir_,
       "Factor Graph Debug Save Interval",
       factor_graph_debug_save_interval_,
       "Factor Graph Debug Include Smart Factors",
