@@ -145,25 +145,6 @@ public:
   // ========================================================================
 
   /**
-   * @brief Buffer a non-keyframe state for later addition
-   * 
-   * Called by VioBackend when a frame is NOT selected as keyframe but should
-   * still be added to the graph. These frames are buffered and added in batch
-   * when the next keyframe is seen.
-   * 
-   * @param timestamp Frame timestamp
-   * @param pose Pose estimate
-   * @param velocity Velocity estimate
-   * @param bias IMU bias estimate
-   * @return true if successfully buffered
-   */
-  bool bufferNonKeyframeState(
-      const Timestamp& timestamp,
-      const gtsam::Pose3& pose,
-      const gtsam::Vector3& velocity,
-      const gtsam::imuBias::ConstantBias& bias);
-
-  /**
    * @brief Add a keyframe state at specified timestamp with preintegrated IMU
    * 
    * Called by VioBackend when a new keyframe is created. This creates
@@ -246,6 +227,69 @@ public:
                              const OmegaAtState& omega_to);
 
   /**
+   * @brief Add GP motion prior factor between two keyframes (no IMU factor).
+   * @param from_id Previous keyframe ID
+   * @param to_id Current keyframe ID
+   * @param pim Preintegrated IMU measurements
+   * @param omega_from OmegaAtState at from_id
+   * @param omega_to OmegaAtState at to_id
+   * @return True if successful
+   */
+  bool addGPFactor(FrameId from_id,
+                   FrameId to_id,
+                   const gtsam::PreintegrationType& pim,
+                   const OmegaAtState& omega_from,
+                   const OmegaAtState& omega_to);
+
+  /**
+   * @brief Add omega state and GP motion prior between two keyframes (no IMU factor).
+   *
+   * Convenience wrapper to keep IMU factor and GP prior addition separate.
+   * Internally delegates to addGPFactor().
+   */
+  bool addOmegaStateAndGPPrior(FrameId from_id,
+                               FrameId to_id,
+                               const gtsam::PreintegrationType& pim,
+                               const OmegaAtState& omega_from,
+                               const OmegaAtState& omega_to);
+
+  /**
+   * @brief Add a non-keyframe state at an arbitrary timestamp.
+   *
+   * Uses a separate index space to avoid collisions with keyframe IDs.
+   */
+  fgo::integration::StateHandle addNonKeyframeState(
+      const Timestamp& timestamp,
+      const gtsam::Pose3& pose,
+      const gtsam::Vector3& velocity,
+      const gtsam::imuBias::ConstantBias& bias);
+
+  void setNonKeyframeBase(FrameId keyframe_id);
+
+  fgo::integration::StateHandle getKeyframeStateHandle(FrameId frame_id) const;
+
+  bool addImuFactorBetweenStateHandles(
+      const fgo::integration::StateHandle& from_handle,
+      const fgo::integration::StateHandle& to_handle,
+      const ImuFrontend::PimPtr& pim);
+
+  struct NonKeyframeNode {
+    Timestamp ts;
+    fgo::integration::StateHandle handle;
+    size_t imu_idx;
+  };
+
+  std::vector<NonKeyframeNode> addNonKeyframeStatesFromImuCache(
+      FrameId base_kf_id,
+      const std::vector<ImuPacketCache>& imu_packet_cache,
+      const Timestamp& interval_start,
+      const Timestamp& interval_end,
+      double spacing_s,
+      const gtsam::NavState& navstate_start,
+      const gtsam::imuBias::ConstantBias& bias,
+      const gtsam::PreintegrationType& reference_pim);
+
+  /**
    * @brief Add stereo visual measurements for a keyframe
    * @param frame_id Current keyframe ID
    * @param stereo_measurements Vector of (landmark_id, stereo_point) pairs
@@ -313,11 +357,11 @@ public:
    */
   size_t getNumBufferedIMU() const;
 
-  /**
-   * @brief Get number of non-keyframe states buffered
-   * @return Non-keyframe buffer size
-   */
-  size_t getNumBufferedStates() const;
+  // /**
+  //  * @brief Get number of non-keyframe states buffered
+  //  * @return Non-keyframe buffer size
+  //  */
+  // size_t getNumBufferedStates() const;
 
   /**
    * @brief Get statistics string for logging
@@ -366,6 +410,7 @@ private:
   double last_imu_timestamp_sec_;
   std::vector<double> state_timestamps_;
   std::unordered_map<FrameId, fgo::integration::StateHandle> keyframe_state_handles_;
+  std::vector<fgo::integration::StateHandle> non_keyframe_state_handles_;
   int optimization_iteration_;  // Counter for factor graph debug logging
   
   // Buffering
@@ -374,13 +419,29 @@ private:
     gtsam::Pose3 pose;
     gtsam::Vector3 velocity;
     gtsam::imuBias::ConstantBias bias;
+    ImuFrontend::PimPtr pim;
+    std::optional<OmegaAtState> omega_from;
+    std::optional<OmegaAtState> omega_to;
+    std::optional<gtsam::Pose3> frame_relative_pose_km1_k;
     
     bool operator<(const BufferedState& other) const {
       return timestamp < other.timestamp;
     }
   };
-  std::vector<BufferedState> non_keyframe_buffer_;
+
   mutable std::mutex state_buffer_mutex_;
+
+  // Track last added state handle (keyframe or non-keyframe)
+  bool has_last_state_handle_ = false;
+  fgo::integration::StateHandle last_state_handle_;
+
+  // Helper: add IMU factor between two state handles
+  bool addImuFactorBetweenHandles(
+      const fgo::integration::StateHandle& from_handle,
+      const fgo::integration::StateHandle& to_handle,
+      const ImuFrontend::PimPtr& pim,
+      const std::optional<OmegaAtState>& omega_from,
+      const std::optional<OmegaAtState>& omega_to);
 };
 
 } // namespace VIO

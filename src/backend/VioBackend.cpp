@@ -31,15 +31,22 @@
 
 #include <gflags/gflags.h>
 #include <glog/logging.h>
+#include <gtsam/navigation/CombinedImuFactor.h>
+#include <gtsam/navigation/ImuFactor.h>
+#include <gtsam/slam/ProjectionFactor.h>
+#include <gtsam/slam/StereoFactor.h>
+#include <gtsam_unstable/slam/SmartStereoProjectionPoseFactor.h>
+#include <sys/stat.h>   // for mkdir, stat, S_ISDIR
+#include <sys/types.h>  // for stat
 
+#include <cctype>  // for std::toupper
 #include <limits>  // for numeric_limits<>
 #include <map>
+#include <optional>
 #include <sstream>  // for std::ostringstream
 #include <string>
 #include <utility>  // for make_pair
 #include <vector>
-#include <sys/stat.h>   // for mkdir, stat, S_ISDIR
-#include <sys/types.h>  // for stat
 
 #include "kimera-vio/common/VioNavState.h"
 #include "kimera-vio/imu-frontend/ImuFrontend-definitions.h"
@@ -48,6 +55,11 @@
 #include "kimera-vio/utils/Statistics.h"
 #include "kimera-vio/utils/Timer.h"
 #include "kimera-vio/utils/UtilsNumerical.h"
+#include "online_fgo_core/factor/motion/GPSingerPrior.h"
+#include "online_fgo_core/factor/motion/GPSingerPriorFull.h"
+#include "online_fgo_core/factor/motion/GPWNOAPrior.h"
+#include "online_fgo_core/factor/motion/GPWNOJPrior.h"
+#include "online_fgo_core/factor/motion/GPWNOJPriorFull.h"
 
 DEFINE_bool(debug_graph_before_opt,
             false,
@@ -117,8 +129,8 @@ VioBackend::VioBackend(const gtsam::Pose3& B_Pose_leftCamRect,
   // Convert nr_states (node count) to smoother lag (seconds)
   // This matches the GraphTimeCentric implementation and fixes the units mismatch
   double smoother_lag_seconds = backend_params.nr_states_ / backend_params.keyframe_rate_hz_;
-  LOG(INFO) << "Smoother lag: " << smoother_lag_seconds << "s (" 
-            << backend_params.nr_states_ << " nodes at " 
+  LOG(INFO) << "Smoother lag: " << smoother_lag_seconds << "s ("
+            << backend_params.nr_states_ << " nodes at "
             << backend_params.keyframe_rate_hz_ << " Hz)";
   smoother_ = std::make_unique<Smoother>(smoother_lag_seconds, isam_param);
 #else  // BATCH SMOOTHER
@@ -128,8 +140,8 @@ VioBackend::VioBackend(const gtsam::Pose3& B_Pose_leftCamRect,
   lmParams.setlambdaUpperBound(0.0);  // same as GN)
   // Convert nr_states (node count) to smoother lag (seconds)
   double smoother_lag_seconds = backend_params.nr_states_ / backend_params.keyframe_rate_hz_;
-  LOG(INFO) << "Smoother lag: " << smoother_lag_seconds << "s (" 
-            << backend_params.nr_states_ << " nodes at " 
+  LOG(INFO) << "Smoother lag: " << smoother_lag_seconds << "s ("
+            << backend_params.nr_states_ << " nodes at "
             << backend_params.keyframe_rate_hz_ << " Hz)";
   smoother_ = std::make_unique<Smoother>(smoother_lag_seconds, lmParams);
 #endif
@@ -152,12 +164,12 @@ VioBackend::VioBackend(const gtsam::Pose3& B_Pose_leftCamRect,
   if (VLOG_IS_ON(1)) print();
 
   // Optional GraphTimeCentric adapter initialization (runtime toggle)
-  LOG(INFO) << "Backend parameter use_graph_time_centric: " 
+  LOG(INFO) << "Backend parameter use_graph_time_centric: "
             << (backend_params_.use_graph_time_centric_ ? "true" : "false");
-  
+
   if (backend_params_.use_graph_time_centric_) {
     LOG(INFO) << "Initializing GraphTimeCentric adapter...";
-    
+
     graph_time_centric_adapter_ =
         std::make_unique<GraphTimeCentricBackendAdapter>(
             backend_params_, imu_params_,
@@ -169,13 +181,13 @@ VioBackend::VioBackend(const gtsam::Pose3& B_Pose_leftCamRect,
               return this->updateSmoother(
                   result, new_factors, new_values, timestamps, delete_slots);
             });
-    
+
     // Pass smoother pointer to adapter for ISAM2Result access (slot tracking)
     graph_time_centric_adapter_->setSmoother(smoother_.get());
-    
+
     // Pass VioBackend pointer to adapter for state extraction (updateStates access)
     graph_time_centric_adapter_->setVioBackend(this);
-    
+
     if (!graph_time_centric_adapter_->initialize()) {
       LOG(FATAL) << "Failed to initialize GraphTimeCentric adapter.";
     }
@@ -195,7 +207,7 @@ BackendOutput::UniquePtr VioBackend::spinOnce(const BackendInput& input) {
     logger_->logBackendExtOdom(input);
   }
 
-  
+
 
   bool backend_status = false;
   const BackendState backend_state = backend_state_;
@@ -309,7 +321,7 @@ bool VioBackend::initStateAndSetPriors(
     const VioNavStateTimestamped& vio_nav_state_initial_seed) {
   if (backend_params_.use_graph_time_centric_ && graph_time_centric_adapter_) {
     return initGraphTimeCentricStateAndSetPriors(
-        vio_nav_state_initial_seed);
+      vio_nav_state_initial_seed);
   }
   // Clean state
   new_values_.clear();
@@ -358,10 +370,10 @@ bool VioBackend::initGraphTimeCentricStateAndSetPriors(
   imu_bias_prev_kf_ = vio_nav_state_initial_seed.imu_bias_;
 
   VLOG(2) << "Initial state seed (GraphTimeCentric): \n"
-          << " - Initial timestamp: " << timestamp_lkf_ << '\n'
-          << " - Initial pose: " << W_Pose_B_lkf_from_state_ << '\n'
-          << " - Initial vel: " << W_Vel_B_lkf_.transpose() << '\n'
-          << " - Initial IMU bias: " << imu_bias_lkf_;
+            << " - Initial timestamp: " << timestamp_lkf_ << '\n'
+            << " - Initial pose: " << W_Pose_B_lkf_from_state_ << '\n'
+            << " - Initial vel: " << W_Vel_B_lkf_.transpose() << '\n'
+            << " - Initial IMU bias: " << imu_bias_lkf_;
 
   auto state_handle = graph_time_centric_adapter_->bootstrapInitialState(
       vio_nav_state_initial_seed.timestamp_,
@@ -376,7 +388,7 @@ bool VioBackend::initGraphTimeCentricStateAndSetPriors(
   }
 
   VLOG(2) << "GraphTimeCentric: initial keyframe state inserted, running "
-          << "bootstrap optimization.";
+            << "bootstrap optimization.";
 
   bool optimization_success = graph_time_centric_adapter_->optimizeGraph();
   if (!optimization_success) {
@@ -389,6 +401,9 @@ bool VioBackend::initGraphTimeCentricStateAndSetPriors(
   // Without this, imu_bias_lkf_, W_Pose_B_lkf_from_state_, W_Vel_B_lkf_ remain
   // at their initial seed values and subsequent PIM predictions diverge.
   updateStates(curr_kf_id_);
+  gtc_last_navstate_ = gtsam::NavState(W_Pose_B_lkf_from_state_, W_Vel_B_lkf_);
+  gtc_last_timestamp_ = timestamp_lkf_;
+  gtc_has_last_state_ = true;
 
   VLOG(2) << "GraphTimeCentric: bootstrap optimization succeeded.";
   return true;
@@ -544,8 +559,10 @@ bool VioBackend::addVisualInertialStateAndOptimize(const BackendInput& input) {
         input.pim_,
         input.imu_acc_gyrs_,  // Pass raw IMU data for omega extraction
         input.body_lkf_OdomPose_body_kf_,
-        input.body_kf_world_OdomVel_body_kf_);
-        timestamp_lkf_ = input.timestamp_;
+        input.body_kf_world_OdomVel_body_kf_,
+        input.frame_relative_pose_cache_km1_k_,
+        input.imu_packet_cache_);
+    timestamp_lkf_ = input.timestamp_;
     return is_smoother_ok;
   }
 
@@ -570,17 +587,32 @@ bool VioBackend::addVisualInertialStateAndOptimizeGraphTimeCentric(
     const ImuFrontend::PimPtr& pim,
     const ImuAccGyrS& imu_acc_gyrs,
     const std::optional<gtsam::Pose3>& body_lkf_OdomPose_body_kf,
-    const std::optional<gtsam::Vector3>& body_kf_world_OdomVel_body_kf) {
+    const std::optional<gtsam::Vector3>& body_kf_world_OdomVel_body_kf,
+    const std::optional<FrameRelativePoseCache>& frame_relative_pose_cache_km1_k,
+    const std::optional<std::vector<ImuPacketCache>>& imu_packet_cache) {
   static_cast<void>(body_lkf_OdomPose_body_kf);
   static_cast<void>(body_kf_world_OdomVel_body_kf);
 
-  
+
   CHECK(backend_params_.use_graph_time_centric_);
   CHECK(graph_time_centric_adapter_);
   CHECK(pim);
 
   VLOG(2) << "Using GraphTimeCentric adapter for keyframe processing";
-  
+
+  if (frame_relative_pose_cache_km1_k) {
+    VLOG(2) << "GraphTimeCentric: received frame relative pose cache (km1->k) "
+        << "with " << frame_relative_pose_cache_km1_k->size() << " entries.";
+  }
+
+  size_t total_imu = 0;
+  if (imu_packet_cache) {
+    for (const auto& pkt : *imu_packet_cache) {
+      total_imu += static_cast<size_t>(pkt.imu_stamps.cols());
+    }
+    VLOG(2) << "GraphTimeCentric: keyframe interval has " << total_imu << " IMU measurements.";
+  }
+
   // Initialize stereo calibration and smart factor params on first call (only once)
   // This ensures GraphTimeCentric uses the same parameters as standard VioBackend
   static bool stereo_cal_initialized = false;
@@ -592,7 +624,7 @@ bool VioBackend::addVisualInertialStateAndOptimizeGraphTimeCentric(
     stereo_cal_initialized = true;
     LOG(INFO) << "GraphTimeCentric: Stereo calibration and smart factor params initialized";
   }
-  
+
   // Initialize GP motion prior params on first call (only once)
   // This follows the same pattern as stereo calibration
   static bool gp_priors_initialized = false;
@@ -601,39 +633,96 @@ bool VioBackend::addVisualInertialStateAndOptimizeGraphTimeCentric(
     gp_priors_initialized = true;
     LOG(INFO) << "GraphTimeCentric: GP motion prior params initialized (Qc, ad, acc_prior)";
   }
-  
+
   last_kf_id_ = curr_kf_id_;
   ++curr_kf_id_;
 
+  VLOG(2) << "GraphTimeCentric: keyframe " << curr_kf_id_;
+
+  if (!gtc_has_last_state_) {
+    LOG(ERROR) << "GraphTimeCentric: missing last state for PIM propagation";
+    return false;
+  }
+  // if we have imu_packet_cache, log the number of imu measurements in the
+  // current keyframe interval for debugging purposes
   // === DEBUG: Initial value computation ===
   VLOG(2) << "=== INITIAL VALUE DEBUG for state " << curr_kf_id_ << " ===";
-  VLOG(2) << "BEFORE PIM: W_Pose_B_lkf_from_state_.translation(): " 
-          << W_Pose_B_lkf_from_state_.translation().transpose();
-  VLOG(2) << "BEFORE PIM: W_Vel_B_lkf_: " << W_Vel_B_lkf_.transpose();
-  VLOG(2) << "BEFORE PIM: imu_bias_lkf_: acc=" << imu_bias_lkf_.accelerometer().transpose()
+  VLOG(2) << "BEFORE PIM: gtc_last_navstate_.pose().translation(): "
+          << gtc_last_navstate_.pose().translation().transpose();
+  VLOG(2) << "BEFORE PIM: gtc_last_navstate_.velocity(): "
+          << gtc_last_navstate_.velocity().transpose();
+  VLOG(2) << "BEFORE PIM: imu_bias_lkf_: acc="
+          << imu_bias_lkf_.accelerometer().transpose()
           << " gyro=" << imu_bias_lkf_.gyroscope().transpose();
 
   // Extract state estimate from preintegration
-  // CRITICAL: Uses W_Pose_B_lkf_from_state_ which was set by the PREVIOUS keyframe's
-  // extractAndPropagateOptimizedState() call. This must contain the FINAL optimized
+  // CRITICAL: Uses W_Pose_B_lkf_from_state_ which was set by the PREVIOUS keyframe's 
+  // extractAndPropagateOptimizedState() call. This must contain the FINAL optimized 
   // state, not any intermediate optimization result.
-  gtsam::NavState navstate_lkf(W_Pose_B_lkf_from_state_, W_Vel_B_lkf_);
-  const gtsam::NavState& navstate_k = pim->predict(navstate_lkf, imu_bias_lkf_);
+  const gtsam::NavState& navstate_k = pim->predict(gtc_last_navstate_, imu_bias_lkf_);
+
+  // Optionally add non-keyframe states at a fixed time spacing.
+  using NonKeyframeNode = GraphTimeCentricBackendAdapter::NonKeyframeNode;
+  std::vector<NonKeyframeNode> non_kf_nodes;
+  bool add_non_keyframes = false;
+  bool have_imu_cache = false;
+  ImuStampS imu_stamps;
+  ImuAccGyrS imu_accgyr;
+  const double spacing = backend_params_.non_keyframe_time_spacing_s_;
+  LOG(INFO) << "GraphTimeCentric: non-keyframe time spacing: " << spacing
+            << " s";
+  if (imu_packet_cache && total_imu > 0) {
+    imu_stamps.resize(1, static_cast<int>(total_imu));
+    imu_accgyr.resize(6, static_cast<int>(total_imu));
+    size_t filled = 0;
+    for (const auto& pkt : *imu_packet_cache) {
+      const auto cols = static_cast<size_t>(pkt.imu_stamps.cols());
+      for (size_t i = 0; i < cols; ++i) {
+        imu_stamps(0, static_cast<int>(filled)) =
+            pkt.imu_stamps(0, static_cast<int>(i));
+        imu_accgyr.col(static_cast<int>(filled)) =
+            pkt.imu_acc_gyrs.col(static_cast<int>(i));
+        ++filled;
+      }
+    }
+    have_imu_cache = true;
+  }
+
+  if (spacing > 0.0) {
+    const Timestamp dt_ns = timestamp - gtc_last_timestamp_;
+    const double dt_sec = UtilsNumerical::NsecToSec(dt_ns);
+    const int num_targets = static_cast<int>(std::floor(dt_sec / spacing)) - 1;
+    add_non_keyframes = (num_targets > 0) && have_imu_cache;
+  }
 
   VLOG(2) << "PIM deltaPij: " << pim->deltaPij().transpose();
   VLOG(2) << "PIM deltaVij: " << pim->deltaVij().transpose();
-  VLOG(2) << "AFTER PIM: navstate_k.pose().translation(): " 
+  VLOG(2) << "AFTER PIM: navstate_k.pose().translation(): "
           << navstate_k.pose().translation().transpose();
-  VLOG(2) << "AFTER PIM: navstate_k.velocity(): " 
+  VLOG(2) << "AFTER PIM: navstate_k.velocity(): "
           << navstate_k.velocity().transpose();
   VLOG(2) << "=== END INITIAL VALUE DEBUG ===";
 
   auto state_handle = graph_time_centric_adapter_->addKeyframeState(
-      timestamp,
-      curr_kf_id_,
-      navstate_k.pose(),
-      navstate_k.velocity(),
-      imu_bias_lkf_);
+    timestamp,
+                                                    curr_kf_id_,
+                                                    navstate_k.pose(),
+                                                    navstate_k.velocity(),
+                                                    imu_bias_lkf_);
+
+  LOG(INFO) << "GraphTimeCentric: timestamps last_kf=" << gtc_last_timestamp_
+            << " ns (" << UtilsNumerical::NsecToSec(gtc_last_timestamp_)
+            << " s)"
+            << " current_kf=" << timestamp << " ns ("
+            << UtilsNumerical::NsecToSec(timestamp) << " s)";
+  if (frame_relative_pose_cache_km1_k) {
+    LOG(INFO)
+        << "GraphTimeCentric: frame_relative_pose_cache_km1_k timestamps:";
+    for (const auto& stamped : *frame_relative_pose_cache_km1_k) {
+      LOG(INFO) << "  t=" << stamped.timestamp << " ns ("
+                << UtilsNumerical::NsecToSec(stamped.timestamp) << " s)";
+    }
+  }
 
   if (!state_handle.valid) {
     LOG(ERROR) << "GraphTimeCentric: failed to add keyframe state for id "
@@ -641,45 +730,271 @@ bool VioBackend::addVisualInertialStateAndOptimizeGraphTimeCentric(
     return false;
   }
 
+  // If non-keyframes are enabled, create them now using cached IMU data.
+  if (add_non_keyframes && have_imu_cache && imu_packet_cache &&
+      last_kf_id_ >= 0) {
+    non_kf_nodes =
+        graph_time_centric_adapter_->addNonKeyframeStatesFromImuCache(
+            last_kf_id_,
+            *imu_packet_cache,
+            gtc_last_timestamp_,
+            timestamp,
+            spacing,
+            gtc_last_navstate_,
+            imu_bias_lkf_,
+            *pim);
+  }
+
+  // TODO: add non-keyframe state if needed
+  // if (backend_params_.add_non_keyframes_ && imu_packet_cache) {}
+
+  if (!imu_packet_cache) {
+    LOG(ERROR) << "GraphTimeCentric: failed to process buffered non-keyframes";
+    // return false;
+  }
+
   // Add IMU factor between previous keyframe and current keyframe
-  // Condition: last_kf_id_ >= 0 means we have a valid previous keyframe (bootstrap sets it to 0)
-  // Note: last_kf_id_ starts at -1, so this correctly skips IMU factor only before bootstrap
+  // Condition: last_kf_id_ >= 0 means we have a valid previous keyframe
+  // (bootstrap sets it to 0) Note: last_kf_id_ starts at -1, so this correctly
+  // skips IMU factor only before bootstrap
   if (last_kf_id_ >= 0) {
-    // For full GP motion priors, we need omega (angular velocity) from the raw IMU data
-    // Use OmegaAtState struct for clean encapsulation (contains omega AND acceleration for WNOJ)
-    if (backend_params_.add_gp_motion_priors_ && imu_acc_gyrs.cols() > 0) {
-      // Compute OmegaAtState at keyframe boundaries using factory methods
-      // First measurement (at last keyframe) and last measurement (at current keyframe)
-      // Note: OmegaAtState is defined in online_fgo_core/integration/KimeraIntegrationInterface.h
-      // Using fromImuAccGyrFull to include acceleration data for WNOJ/Singer GP priors
-      fgo::integration::OmegaAtState omega_from = fgo::integration::OmegaAtState::fromImuAccGyrFull(
-          imu_acc_gyrs.col(0),              // First IMU measurement in interval [acc(3), gyro(3)]
-          imu_bias_lkf_,                    // Full IMU bias (accelerometer + gyroscope)
-          timestamp_lkf_);                  // Timestamp of last keyframe
-      
-      fgo::integration::OmegaAtState omega_to = fgo::integration::OmegaAtState::fromImuAccGyrFull(
-          imu_acc_gyrs.col(imu_acc_gyrs.cols() - 1),  // Last IMU measurement in interval
-          imu_bias_lkf_,                              // Full IMU bias
-          timestamp);                                  // Timestamp of current keyframe
-      
-      VLOG(2) << "GraphTimeCentric: Adding IMU factor with OmegaAtState - "
-              << "omega_from=[" << omega_from.omega.transpose() << "], "
-              << "omega_to=[" << omega_to.omega.transpose() << "], "
-              << "acc_from=[" << omega_from.acc.transpose() << "], "
-              << "acc_to=[" << omega_to.acc.transpose() << "]";
-      
-      if (!graph_time_centric_adapter_->addImuFactorWithOmega(
+    const auto last_kf_handle =
+        graph_time_centric_adapter_->getKeyframeStateHandle(last_kf_id_);
+    const auto curr_kf_handle = state_handle;
+
+    auto make_pim_segment = [&](size_t start_idx,
+                                size_t end_idx) -> ImuFrontend::PimPtr {
+      if (!have_imu_cache || end_idx <= start_idx) {
+        return nullptr;
+      }
+      const int len = static_cast<int>(end_idx - start_idx + 1);
+      if (len < 2) {
+        return nullptr;
+      }
+      ImuStampS stamps_seg =
+          imu_stamps.block(0, static_cast<int>(start_idx), 1, len);
+      ImuAccGyrS accgyr_seg =
+          imu_accgyr.block(0, static_cast<int>(start_idx), 6, len);
+
+      // Filter non-increasing timestamps to avoid zero-dt preintegration.
+      // Important: when two consecutive samples share the same timestamp
+      // (packet boundary), keep the later sample so the next interval uses
+      // the same measurement as frontend per-packet preintegration.
+      ImuStampS stamps_filt(1, len);
+      ImuAccGyrS accgyr_filt(6, len);
+      int kept = 0;
+      Timestamp last_stamp = std::numeric_limits<Timestamp>::min();
+      for (int i = 0; i < len; ++i) {
+        const Timestamp stamp = stamps_seg(0, i);
+        if (stamp < last_stamp) {
+          continue;
+        }
+        if (stamp == last_stamp) {
+          CHECK_GT(kept, 0);
+          accgyr_filt.col(kept - 1) = accgyr_seg.col(i);
+          continue;
+        }
+        stamps_filt(0, kept) = stamp;
+        accgyr_filt.col(kept) = accgyr_seg.col(i);
+        last_stamp = stamp;
+        ++kept;
+      }
+      if (kept < 2) {
+        return nullptr;
+      }
+      stamps_filt.conservativeResize(1, kept);
+      accgyr_filt.conservativeResize(6, kept);
+
+      auto make_pim_like =
+          [&](const gtsam::PreintegrationType& ref) -> ImuFrontend::PimPtr {
+        const auto& preint_bias = ref.biasHat();
+        if (auto combined =
+                dynamic_cast<const gtsam::PreintegratedCombinedMeasurements*>(
+                    &ref)) {
+          auto params_base = combined->params();
+          auto params = boost::dynamic_pointer_cast<
+              gtsam::PreintegratedCombinedMeasurements::Params>(params_base);
+          if (!params) {
+            return nullptr;
+          }
+          return std::make_shared<gtsam::PreintegratedCombinedMeasurements>(
+              params, preint_bias);
+        }
+        if (auto regular =
+                dynamic_cast<const gtsam::PreintegratedImuMeasurements*>(
+                    &ref)) {
+          auto params = regular->params();
+          return std::make_shared<gtsam::PreintegratedImuMeasurements>(
+              params, preint_bias);
+        }
+        return nullptr;
+      };
+
+      ImuFrontend::PimPtr pim_segment = make_pim_like(*pim);
+      if (!pim_segment) {
+        return nullptr;
+      }
+      for (int k = 0; k < stamps_filt.cols() - 1; ++k) {
+        const gtsam::Vector3& measured_acc = accgyr_filt.block<3, 1>(0, k);
+        const gtsam::Vector3& measured_omega = accgyr_filt.block<3, 1>(3, k);
+        const double delta_t =
+            UtilsNumerical::NsecToSec(stamps_filt(k + 1) - stamps_filt(k));
+        // TODO: ADD logging here for 500hz
+        pim_segment->integrateMeasurement(
+            measured_acc, measured_omega, delta_t);
+      }
+      return pim_segment;
+    };
+
+    if (add_non_keyframes && imu_packet_cache && last_kf_handle.valid &&
+        curr_kf_handle.valid) {
+      std::vector<fgo::integration::StateHandle> handles;
+      std::vector<size_t> indices;
+      handles.reserve(non_kf_nodes.size() + 2);
+      indices.reserve(non_kf_nodes.size() + 2);
+      handles.push_back(last_kf_handle);
+      indices.push_back(0);
+      size_t last_idx = 0;
+      for (const auto& nk : non_kf_nodes) {
+        if (nk.imu_idx <= last_idx) {
+          LOG(WARNING) << "GraphTimeCentric: skipping non-keyframe with "
+                          "non-advancing IMU index "
+                       << nk.imu_idx << " (last " << last_idx << ")";
+          continue;
+        }
+        handles.push_back(nk.handle);
+        indices.push_back(nk.imu_idx);
+        last_idx = nk.imu_idx;
+      }
+      handles.push_back(curr_kf_handle);
+      indices.push_back((total_imu > 0) ? (total_imu - 1) : 0);
+
+      for (size_t i = 0; i + 1 < handles.size(); ++i) {
+        const size_t start_idx = indices[i];
+        const size_t end_idx = indices[i + 1];
+        ImuFrontend::PimPtr pim_segment = make_pim_segment(start_idx, end_idx);
+        if (!pim_segment) {
+          LOG(WARNING) << "GraphTimeCentric: skipping IMU factor segment " << i
+                       << " (idx " << start_idx << " -> " << end_idx << ")";
+          continue;
+        }
+        if (!graph_time_centric_adapter_->addImuFactorBetweenStateHandles(
+                handles[i], handles[i + 1], pim_segment)) {
+          LOG(ERROR) << "GraphTimeCentric: failed to add IMU factor between "
+                        "segment states";
+          return false;
+        }
+      }
+    }
+    // case 1: Standard IMU factor between consective frames if non-key frame is
+    // used && add_gp_motion_priors_==0 case 2: standard IMU factor from last
+    // keyframe to current keyframe if no non-key frames are used &&
+    // add_gp_motion_priors_==0 case 3: IMU factor with omega (GP motion prior)
+    // from last keyframe to current keyframe if add_gp_motion_priors_==1 && no
+    // non-key frames are used case 4: IMU factor between consective frames &&
+    // GP factor between last keyframe and current keyframe if
+    // add_gp_motion_priors_==1 && non-key frames are used
+
+    // For full GP motion priors, we need omega/acc boundary measurements.
+    // Use timestamp-matched raw IMU cache samples when available.
+    const ImuAccGyrS& imu_for_gp = imu_accgyr;
+    if (backend_params_.add_gp_motion_priors_ && have_imu_cache &&
+        imu_for_gp.cols() > 0) {
+      Eigen::Matrix<double, 6, 1> imu_from_meas = imu_for_gp.col(0);
+      Eigen::Matrix<double, 6, 1> imu_to_meas =
+          imu_for_gp.col(imu_for_gp.cols() - 1);
+      auto assign_from_cache =
+          [&](Timestamp target_ts,
+              Eigen::Matrix<double, 6, 1>* meas_out) -> bool {
+        CHECK(meas_out);
+        if (!imu_packet_cache || imu_packet_cache->empty()) {
+          return false;
+        }
+        Timestamp best_abs_dt = std::numeric_limits<Timestamp>::max();
+        Eigen::Matrix<double, 6, 1> best_meas = *meas_out;
+        for (const auto& pkt : *imu_packet_cache) {
+          for (int i = 0; i < pkt.imu_stamps.cols(); ++i) {
+            const Timestamp ts = pkt.imu_stamps(0, i);
+            if (ts == target_ts) {
+              *meas_out = pkt.imu_acc_gyrs.col(i);
+              return true;
+            }
+            const Timestamp abs_dt =
+                static_cast<Timestamp>(std::llabs(ts - target_ts));
+            if (abs_dt < best_abs_dt) {
+              best_abs_dt = abs_dt;
+              best_meas = pkt.imu_acc_gyrs.col(i);
+            }
+          }
+        }
+        if (best_abs_dt != std::numeric_limits<Timestamp>::max()) {
+          *meas_out = best_meas;
+          return true;
+        }
+        return false;
+      };
+      const bool from_cache_matched =
+          assign_from_cache(gtc_last_timestamp_, &imu_from_meas);
+      const bool to_cache_matched = assign_from_cache(timestamp, &imu_to_meas);
+
+      // Build OmegaAtState from raw boundary samples.
+      fgo::integration::OmegaAtState omega_from =
+          fgo::integration::OmegaAtState::fromImuAccGyrFull(
+              imu_from_meas,
+              imu_bias_lkf_,  // Full IMU bias (accelerometer + gyroscope)
+              gtc_last_timestamp_);  // Timestamp of last state
+
+      fgo::integration::OmegaAtState omega_to =
+          fgo::integration::OmegaAtState::fromImuAccGyrFull(
+              imu_to_meas,
+              imu_bias_lkf_,  // Full IMU bias
+              timestamp);     // Timestamp of current keyframe
+      // case3:
+      // case4: if we have non-keyframes, we also need to add standard IMU
+      // factors between consecutive frames to properly connect the graph (GP
+      // factor only connects keyframes)
+      if (!add_non_keyframes) {
+        auto dt = timestamp - gtc_last_timestamp_;
+
+        LOG(INFO) << "GraphTimeCentric: Adding IMU factor with OmegaAtState - "
+                  << "n imu_for_gp:  " << imu_for_gp.cols() << ","
+                  << "dt: " << UtilsNumerical::NsecToSec(dt) << "s, "
+                  << "cache_match(from,to)=(" << from_cache_matched << ", "
+                  << to_cache_matched << "), "
+                  << "omega_from=[" << omega_from.omega.transpose() << "], "
+                  << "omega_to=[" << omega_to.omega.transpose() << "], "
+                  << "acc_from=[" << omega_from.acc.transpose() << "], "
+                  << "acc_to=[" << omega_to.acc.transpose() << "]";
+        // if backend.paramerter.number of non-keyframes>0
+        // then
+
+        if (!graph_time_centric_adapter_->addImuFactorBetween(
+                last_kf_id_, curr_kf_id_, pim)) {
+          LOG(ERROR) << "GraphTimeCentric: failed to add IMU factor between "
+                     << last_kf_id_ << " and " << curr_kf_id_;
+          return false;
+        }
+      }
+      if (!graph_time_centric_adapter_->addOmegaStateAndGPPrior(
               last_kf_id_, curr_kf_id_, *pim, omega_from, omega_to)) {
-        LOG(ERROR) << "GraphTimeCentric: failed to add IMU factor with omega between "
+        LOG(ERROR) << "GraphTimeCentric: failed to add omega state and GP "
+                      "prior between "
                    << last_kf_id_ << " and " << curr_kf_id_;
         return false;
       }
     } else {
-      // Standard IMU factor without omega (uses simpler motion model)
-      if (!graph_time_centric_adapter_->addImuFactorBetween(last_kf_id_, curr_kf_id_, pim)) {
-        LOG(ERROR) << "GraphTimeCentric: failed to add IMU factor between "
-                   << last_kf_id_ << " and " << curr_kf_id_;
-        return false;
+      if (backend_params_.add_gp_motion_priors_ && !have_imu_cache) {
+        LOG(WARNING) << "GraphTimeCentric: GP motion priors enabled but IMU "
+                        "packet cache is unavailable. Skipping GP prior for "
+                        "this interval.";
+      }
+      if (!add_non_keyframes) {
+        if (!graph_time_centric_adapter_->addImuFactorBetween(
+                last_kf_id_, curr_kf_id_, pim)) {
+          LOG(ERROR) << "GraphTimeCentric: failed to add IMU factor between "
+                     << last_kf_id_ << " and " << curr_kf_id_;
+          return false;
+        }
       }
     }
   }
@@ -688,27 +1003,45 @@ bool VioBackend::addVisualInertialStateAndOptimizeGraphTimeCentric(
   // This mirrors VioBackend::addLandmarksToGraph functionality
   const StereoMeasurements& smart_stereo_measurements_kf =
       status_smart_stereo_measurements_kf.second;
-  
+
   if (!smart_stereo_measurements_kf.empty()) {
     size_t n_visual = graph_time_centric_adapter_->addStereoMeasurements(
         curr_kf_id_, smart_stereo_measurements_kf);
     VLOG(2) << "GraphTimeCentric: Added " << n_visual << " visual measurements at keyframe " << curr_kf_id_;
   }
 
+  gtc_last_navstate_ = navstate_k;
+  gtc_last_timestamp_ = timestamp;
+  gtc_has_last_state_ = true;
+
   // Trigger optimization
   bool optimization_success = graph_time_centric_adapter_->optimizeGraph();
 
   if (optimization_success) {
-    // CRITICAL FIX: Extract optimized state ONCE per keyframe, AFTER all optimization passes
-    // This prevents intermediate wrong states from corrupting W_Pose_B_lkf_from_state_
-    // which is used for computing initial values via PIM for the next keyframe.
+    // CRITICAL FIX: Extract optimized state ONCE per keyframe, AFTER all optimization passes 
+    // This prevents intermediate wrong states from corrupting W_Pose_B_lkf_from_state_ 
+    // which is used for computing initial values via PIM for the next keyframe. 
     // Previous bug: extractAndPropagateOptimizedState was called multiple times during
     // optimization in the adapter, causing exponential error accumulation.
     extractAndPropagateOptimizedState(curr_kf_id_);
-    LOG(INFO) << "GraphTimeCentric: extracted final optimized state for frame " 
+    LOG(INFO) << "GraphTimeCentric: extracted final optimized state for frame "
               << curr_kf_id_ << " after optimization";
+    gtc_last_navstate_ = gtsam::NavState(W_Pose_B_lkf_from_state_, W_Vel_B_lkf_);
+    gtc_last_timestamp_ = timestamp;
+    gtc_has_last_state_ = true;
   } else {
     LOG(ERROR) << "GraphTimeCentric optimization failed";
+  }
+
+  // Save factor graph in GraphTimeCentric path (if enabled)
+  if (backend_params_.enable_factor_graph_debug_logging_) {
+    optimization_iteration_++;
+    int save_interval = backend_params_.factor_graph_debug_save_interval_;
+    bool should_save =
+        (save_interval > 0) && (optimization_iteration_ % save_interval == 0);
+    if (should_save) {
+      saveFactorGraphAfterOptimization(optimization_iteration_);
+    }
   }
 
   // Update bookkeeping
@@ -1045,7 +1378,7 @@ void VioBackend::addStereoMeasurementsToFeatureTracks(
     } else {
       // @TODO: It seems that this else condition does not help --
       // conjecture that it creates long feature tracks with low information
-      // (i.e. we're not moving) 
+      // (i.e. we're not moving)
       // This is problematic in conjunction with our landmark selection
       // mechanism which prioritizes long feature tracks
 
@@ -1516,13 +1849,13 @@ bool VioBackend::optimize(
 
       // Debug.
       postDebug(total_start_time, start_time);
-      
+
       // Save factor graph after successful optimization (if enabled)
       if (backend_params_.enable_factor_graph_debug_logging_) {
         optimization_iteration_++;
         int save_interval = backend_params_.factor_graph_debug_save_interval_;
         bool should_save = (save_interval > 0) && (optimization_iteration_ % save_interval == 0);
-        
+
         if (should_save) {
           saveFactorGraphAfterOptimization(optimization_iteration_);
         }
@@ -1627,31 +1960,59 @@ void VioBackend::extractAndPropagateOptimizedState(const FrameId& cur_id) {
 
 void VioBackend::updateStates(const FrameId& cur_id) {
   VLOG(2) << "=== updateStates() called for state " << cur_id << " ===";
-  
+
   VLOG(10) << "Starting to calculate estimate.";
+  VLOG(10) << "updateStates: smoother ptr=" << (smoother_ ? "set" : "null");
   state_ = smoother_->calculateEstimate();
   VLOG(10) << "Finished to calculate estimate.";
-  
+
   VLOG(2) << "Smoother state has " << state_.size() << " keys";
 
-  DCHECK(state_.find(gtsam::Symbol(kPoseSymbolChar, cur_id)) != state_.end());
-  DCHECK(state_.find(gtsam::Symbol(kVelocitySymbolChar, cur_id)) !=
+  const size_t keyframe_stride = 10;  // Must match GraphTimeCentricKimera
+  const size_t state_idx =
+      (backend_params_.use_graph_time_centric_ && graph_time_centric_adapter_)
+          ? static_cast<size_t>(cur_id) * keyframe_stride
+          : static_cast<size_t>(cur_id);
+  LOG(INFO) << "updateStates: cur_id=" << cur_id << " state_idx=" << state_idx
+            << " symbols="
+            << gtsam::DefaultKeyFormatter(
+                   gtsam::Symbol(kPoseSymbolChar, state_idx))
+            << ","
+            << gtsam::DefaultKeyFormatter(
+                   gtsam::Symbol(kVelocitySymbolChar, state_idx))
+            << ","
+            << gtsam::DefaultKeyFormatter(
+                   gtsam::Symbol(kImuBiasSymbolChar, state_idx));
+  LOG(INFO) << "updateStates: exists pose="
+            << state_.exists(gtsam::Symbol(kPoseSymbolChar, state_idx))
+            << " vel="
+            << state_.exists(gtsam::Symbol(kVelocitySymbolChar, state_idx))
+            << " bias="
+            << state_.exists(gtsam::Symbol(kImuBiasSymbolChar, state_idx));
+
+  DCHECK(state_.find(gtsam::Symbol(kPoseSymbolChar, state_idx)) !=
          state_.end());
-  DCHECK(state_.find(gtsam::Symbol(kImuBiasSymbolChar, cur_id)) !=
+  DCHECK(state_.find(gtsam::Symbol(kVelocitySymbolChar, state_idx)) !=
+         state_.end());
+  DCHECK(state_.find(gtsam::Symbol(kImuBiasSymbolChar, state_idx)) !=
          state_.end());
 
   gtsam::Pose3 W_Pose_B_kf =
-      state_.at<gtsam::Pose3>(gtsam::Symbol(kPoseSymbolChar, cur_id));
+      state_.at<gtsam::Pose3>(gtsam::Symbol(kPoseSymbolChar, state_idx));
   gtsam::Pose3 W_Pose_B_lkf = gtsam::Pose3();
   gtsam::Pose3 B_lkf_Pose_kf = gtsam::Pose3();
 
   // If we have an available pose at cur_id - 1 we use it, otw identity
   // gives us W_Pose_B_lkf as our current pose estimate.
   if (cur_id > 0) {
-    DCHECK(state_.find(gtsam::Symbol(kPoseSymbolChar, cur_id - 1)) !=
+    const size_t prev_state_idx =
+        (backend_params_.use_graph_time_centric_ && graph_time_centric_adapter_)
+            ? static_cast<size_t>(cur_id - 1) * keyframe_stride
+            : static_cast<size_t>(cur_id - 1);
+    DCHECK(state_.find(gtsam::Symbol(kPoseSymbolChar, prev_state_idx)) !=
            state_.end());
     W_Pose_B_lkf =
-        state_.at<gtsam::Pose3>(gtsam::Symbol(kPoseSymbolChar, cur_id - 1));
+        state_.at<gtsam::Pose3>(gtsam::Symbol(kPoseSymbolChar, prev_state_idx));
 
     // Compute relative pose as odometry to append to pose estimate trajectory
     B_lkf_Pose_kf = W_Pose_B_lkf.between(W_Pose_B_kf);
@@ -1660,17 +2021,17 @@ void VioBackend::updateStates(const FrameId& cur_id) {
   // Update latest state estimate - this will be used for next frame's PIM
   // CRITICAL: This must only be called ONCE per keyframe with the FINAL optimized state
   W_Pose_B_lkf_from_state_ = W_Pose_B_kf;
-  W_Vel_B_lkf_ = state_.at<Vector3>(gtsam::Symbol(kVelocitySymbolChar, cur_id));
+  W_Vel_B_lkf_ = state_.at<Vector3>(gtsam::Symbol(kVelocitySymbolChar, state_idx));
   imu_bias_lkf_ = state_.at<gtsam::imuBias::ConstantBias>(
-      gtsam::Symbol(kImuBiasSymbolChar, cur_id));
+      gtsam::Symbol(kImuBiasSymbolChar, state_idx));
 
   // === DEBUG: State feedback verification ===
-  VLOG(2) << "OPTIMIZED pose for state " << cur_id << ": " 
+  VLOG(2) << "OPTIMIZED pose for state " << cur_id << ": "
           << W_Pose_B_lkf_from_state_.translation().transpose();
-  VLOG(2) << "OPTIMIZED velocity for state " << cur_id << ": " 
+  VLOG(2) << "OPTIMIZED velocity for state " << cur_id << ": "
           << W_Vel_B_lkf_.transpose();
-  VLOG(2) << "OPTIMIZED bias for state " << cur_id << ": acc=" 
-          << imu_bias_lkf_.accelerometer().transpose()
+  VLOG(2) << "OPTIMIZED bias for state " << cur_id
+          << ": acc=" << imu_bias_lkf_.accelerometer().transpose()
           << " gyro=" << imu_bias_lkf_.gyroscope().transpose();
   VLOG(2) << "=== END updateStates() ===";
 
@@ -1703,7 +2064,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
   try {
     // Update smoother.
     VLOG(10) << "Starting update of smoother_...";
-    
+
     // === DEBUG: Log actual values being passed to smoother ===
     LOG(INFO) << "VioBackend::updateSmoother - About to call smoother_->update with:";
     LOG(INFO) << "  new_factors.size() = " << new_factors.size();
@@ -1716,14 +2077,17 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
     }
     LOG(INFO) << "  timestamp keys: ";
     for (const auto& ts : timestamps) {
-      LOG(INFO) << "    " << gtsam::DefaultKeyFormatter(ts.first) << " -> " << std::fixed << ts.second;
+      LOG(INFO) << "    " << gtsam::DefaultKeyFormatter(ts.first) << " -> "
+                << std::fixed << ts.second;
     }
     LOG(INFO) << "  Checking timestamp/value consistency:";
     for (const auto& kv : new_values) {
       if (timestamps.find(kv.key) == timestamps.end()) {
-        LOG(ERROR) << "    MISSING TIMESTAMP for key: " << gtsam::DefaultKeyFormatter(kv.key);
+        LOG(ERROR) << "    MISSING TIMESTAMP for key: "
+                   << gtsam::DefaultKeyFormatter(kv.key);
       } else {
-        LOG(INFO) << "    " << gtsam::DefaultKeyFormatter(kv.key) << " has timestamp";
+        LOG(INFO) << "    " << gtsam::DefaultKeyFormatter(kv.key)
+                  << " has timestamp";
       }
     }
     // LOG(INFO) << "  current smoother keys:";
@@ -1732,7 +2096,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
     //   LOG(INFO) << "    " << gtsam::DefaultKeyFormatter(kv.key);
     // }
     LOG(INFO) << "  === END DEBUG ===";
-    
+
     // BEFORE update: log what timestamps are in the smoother
     auto pre_timestamps = smoother_->timestamps();
     if (!pre_timestamps.empty()) {
@@ -1741,11 +2105,12 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
         max_ts = std::max(max_ts, kv.second);
         min_ts = std::min(min_ts, kv.second);
       }
-      LOG(INFO) << "VioBackend: BEFORE update - smoother has " << pre_timestamps.size() 
-                << " timestamps, range=[" << std::fixed << std::setprecision(6) 
-                << min_ts << ", " << max_ts << "], span=" << (max_ts - min_ts) << "s";
+      LOG(INFO) << "VioBackend: BEFORE update - smoother has "
+                << pre_timestamps.size() << " timestamps, range=[" << std::fixed
+                << std::setprecision(6) << min_ts << ", " << max_ts
+                << "], span=" << (max_ts - min_ts) << "s";
     }
-    
+
     // Log what timestamps we're ADDING in this update
     if (!timestamps.empty()) {
       double max_new_ts = -1.0, min_new_ts = 1e15;
@@ -1753,15 +2118,16 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
         max_new_ts = std::max(max_new_ts, kv.second);
         min_new_ts = std::min(min_new_ts, kv.second);
       }
-      LOG(INFO) << "VioBackend: ADDING " << timestamps.size() << " timestamps, range=["
-                << std::fixed << std::setprecision(6) << min_new_ts << ", " 
-                << max_new_ts << "], span=" << (max_new_ts - min_new_ts) << "s";
+      LOG(INFO) << "VioBackend: ADDING " << timestamps.size()
+                << " timestamps, range=[" << std::fixed << std::setprecision(6)
+                << min_new_ts << ", " << max_new_ts
+                << "], span=" << (max_new_ts - min_new_ts) << "s";
     }
-    
+
     *result =
         smoother_->update(new_factors, new_values, timestamps, delete_slots);
     VLOG(10) << "Finished update of smoother_.";
-    
+
     // Log smoother size after update to verify marginalization
     gtsam::Values post_update_values = smoother_->calculateEstimate();
     auto post_timestamps = smoother_->timestamps();
@@ -1772,11 +2138,11 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
         min_ts_after = std::min(min_ts_after, kv.second);
       }
     }
-    LOG(INFO) << "VioBackend: AFTER update - smoother has " << post_timestamps.size()
-              << " timestamps, range=[" << std::fixed << std::setprecision(6)
-              << min_ts_after << ", " << max_ts_after << "], span=" 
-              << (max_ts_after - min_ts_after) << "s";
-    
+    LOG(INFO) << "VioBackend: AFTER update - smoother has "
+              << post_timestamps.size() << " timestamps, range=[" << std::fixed
+              << std::setprecision(6) << min_ts_after << ", " << max_ts_after
+              << "], span=" << (max_ts_after - min_ts_after) << "s";
+
     LOG(INFO) << "VioBackend: Smoother Update - "
               << "GraphSize=" << smoother_->getFactors().size()
               << ", Variables=" << smoother_->timestamps().size();
@@ -1808,7 +2174,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
         }
       }
       logFactorGraphDebugInfo(combined_graph, combined_values, 
-                             "indeterminant_system_failure");
+        "indeterminant_system_failure");
     }
 
     if (VLOG_IS_ON(1)) {
@@ -1823,24 +2189,30 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
     gtsam::Values values = smoother_->calculateEstimate();
 
     // Add priors on keys with these prefixes (pose, imu bias, velocity, omega)
-    // CRITICAL: Include 'w' (omega) if GP priors are enabled
-    std::vector<unsigned char> key_prefixes_to_prior = {'x', 'b', 'v'};
+    // CRITICAL: Include 'W' (omega) if GP priors are enabled
+    std::vector<unsigned char> key_prefixes_to_prior = {'X', 'B', 'V'};
     if (backend_params_.add_gp_motion_priors_) {
-      key_prefixes_to_prior.push_back('w');  // Angular velocity keys from GP priors
+      key_prefixes_to_prior.push_back('W');  // Angular velocity keys from GP priors
     }
     gtsam::Symbol first_key = values.keys().at(0);
-    gtsam::KeyVector prior_keys;
+    std::set<gtsam::Key> prior_key_set;
     for (const auto& prefix : key_prefixes_to_prior) {
-      gtsam::Key key_at_failure = gtsam::Symbol(prefix, symb.index());
-      gtsam::Key key_at_first = gtsam::Symbol(prefix, first_key.index());
-      // Only add if the key exists in values (omega keys may not exist if GP priors off)
-      if (values.exists(key_at_failure)) {
-        prior_keys.push_back(key_at_failure);
-      }
-      if (values.exists(key_at_first)) {
-        prior_keys.push_back(key_at_first);
+      const char upper = static_cast<char>(std::toupper(prefix));
+      const std::array<char, 2> candidates = {prefix, upper};
+      for (const char candidate : candidates) {
+        gtsam::Key key_at_failure = gtsam::Symbol(candidate, symb.index());
+        gtsam::Key key_at_first = gtsam::Symbol(candidate, first_key.index());
+        // Only add if the key exists in values (omega keys may not exist if GP
+        // priors off)
+        if (values.exists(key_at_failure)) {
+          prior_key_set.insert(key_at_failure);
+        }
+        if (values.exists(key_at_first)) {
+          prior_key_set.insert(key_at_first);
+        }
       }
     }
+    gtsam::KeyVector prior_keys(prior_key_set.begin(), prior_key_set.end());
     gtsam::NonlinearFactorGraph nfg;
 
     // Only add priors on first state and the state nearest the failure
@@ -1848,7 +2220,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
       CHECK(values.exists(key));
       LOG(ERROR) << "Adding prior on key: " << key.chr() << key.index();
       switch (key.chr()) {
-        case 'x': {
+        case 'X': {
           gtsam::Pose3 pose = values.at<gtsam::Pose3>(key);
           gtsam::Vector6 sigmas;
           sigmas.head<3>().setConstant(0.01);  // rotation
@@ -1859,7 +2231,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
               key, pose, noise);
           break;
         }
-        case 'b': {
+        case 'B': {
           gtsam::imuBias::ConstantBias bias =
               values.at<gtsam::imuBias::ConstantBias>(key);
           gtsam::Vector6 sigmas;
@@ -1871,7 +2243,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
               key, bias, noise);
           break;
         }
-        case 'v': {
+        case 'V': {
           gtsam::Vector3 vel = values.at<gtsam::Vector3>(key);
           gtsam::Vector3 sigmas;
           sigmas.setConstant(0.1);
@@ -1881,7 +2253,7 @@ bool VioBackend::updateSmoother(Smoother::Result* result,
               key, vel, noise);
           break;
         }
-        case 'w': {
+        case 'W': {
           // Omega (angular velocity) from GP motion priors
           // Use gyroscope measurement noise as prior uncertainty
           gtsam::Vector3 omega = values.at<gtsam::Vector3>(key);
@@ -3098,28 +3470,29 @@ static bool createDirectoryRecursive(const std::string& path) {
       return mkdir(path.c_str(), 0755) == 0;
     }
   }
-  
+
   return false;
 }
 
 bool VioBackend::saveFactorGraphAsG2o(const gtsam::NonlinearFactorGraph& graph,
-                                     const gtsam::Values& values,
-                                     const std::string& filename) const {
+                                      const gtsam::Values& values,
+                                      const std::string& filename) const {
   try {
     // Use configurable directory from backend_params_
     std::string save_dir = backend_params_.factor_graph_debug_save_dir_;
-    
+
     // Create directory recursively if needed
     if (!createDirectoryRecursive(save_dir)) {
       LOG(WARNING) << "VioBackend: Failed to create directory: " << save_dir;
-      // Continue anyway - maybe directory already exists
+      LOG(WARNING) << "VioBackend: Will still attempt to write file in: "
+                   << save_dir;
     }
-    
+
     std::string full_path = save_dir + "/" + filename + ".g2o";
-    
+
     // Use GTSAM's built-in writeG2o function
     gtsam::writeG2o(graph, values, full_path);
-    
+
     LOG(INFO) << "Successfully saved factor graph to: " << full_path;
     return true;
   } catch (const std::exception& e) {
@@ -3129,106 +3502,426 @@ bool VioBackend::saveFactorGraphAsG2o(const gtsam::NonlinearFactorGraph& graph,
 }
 
 bool VioBackend::saveFactorGraphAsDot(const gtsam::NonlinearFactorGraph& graph,
-                                     const gtsam::Values& values,
-                                     const std::string& filename) const {
+                                      const gtsam::Values& values,
+                                      const std::string& filename) const {
   try {
-    // Use configurable directory from backend_params_
-    std::string save_dir = backend_params_.factor_graph_debug_save_dir_;
-    
-    // Create directory recursively if needed
+    // ---- output path ----
+    const std::string save_dir = backend_params_.factor_graph_debug_save_dir_;
     if (!createDirectoryRecursive(save_dir)) {
       LOG(WARNING) << "VioBackend: Failed to create directory: " << save_dir;
-      // Continue anyway - maybe directory already exists
+      LOG(WARNING) << "VioBackend: Will still attempt to write file in: "
+                   << save_dir;
     }
-    
-    std::string full_path = save_dir + "/" + filename + ".dot";
-    
+    const std::string full_path = save_dir + "/" + filename + ".dot";
+
     std::ofstream dot_file(full_path);
     if (!dot_file.is_open()) {
       LOG(ERROR) << "Failed to open file: " << full_path;
       return false;
     }
-    
-    // Write DOT format header
-    dot_file << "digraph FactorGraph {" << std::endl;
-    dot_file << "  rankdir=LR;" << std::endl;
-    dot_file << "  node [shape=circle];" << std::endl;
-    
-    // Write variable nodes (from values)
-    dot_file << "  // Variable nodes" << std::endl;
-    for (const auto& key_value : values) {
-      gtsam::Symbol symbol(key_value.key);
-      dot_file << "  \"" << gtsam::DefaultKeyFormatter(key_value.key) 
-               << "\" [style=filled, fillcolor=lightblue];" << std::endl;
+
+    // ---- helpers ----
+    auto adjustIndex = [](size_t idx) -> size_t { return idx; };
+
+    auto keyLabel = [&](gtsam::Key key) -> std::string {
+      gtsam::Symbol s(key);
+      const char c = s.chr();                        // one-letter symbol
+      const size_t i = adjustIndex(s.index());       // index (adjusted)
+      return std::string(1, c) + std::to_string(i);  // e.g. x1, v2, g3, a4
+    };
+
+    auto keyChar = [](gtsam::Key key) -> char {
+      return gtsam::Symbol(key).chr();
+    };
+
+    auto keyIndex = [&](gtsam::Key key) -> size_t {
+      return adjustIndex(gtsam::Symbol(key).index());
+    };
+
+    // Collect which variables exist per time index
+    // nodes[i][c] = "x1" etc
+    std::map<size_t, std::map<char, std::string>> nodes;
+    size_t max_i = 0;
+    size_t min_i = std::numeric_limits<size_t>::max();
+
+    for (const auto& kv : values) {
+      const gtsam::Key key = kv.key;
+      const gtsam::Symbol s(key);
+      const char c = s.chr();
+      const size_t i = adjustIndex(s.index());
+      min_i = std::min(min_i, i);
+      max_i = std::max(max_i, i);
+      nodes[i][c] = std::string(1, c) + std::to_string(i);
     }
-    
-    // Write factor nodes and edges
-    dot_file << "  // Factor nodes and edges" << std::endl;
-    size_t slot = 0;
-    for (const auto& factor : graph) {
-      if (factor && !factor->keys().empty()) {
-        std::string factor_name = "f" + std::to_string(slot);
-        dot_file << "  \"" << factor_name 
-                 << "\" [shape=box, style=filled, fillcolor=lightcoral];" << std::endl;
-        
-        // Connect factor to its variables
-        for (const auto& key : factor->keys()) {
-          dot_file << "  \"" << factor_name << "\" -> \""
-                   << gtsam::DefaultKeyFormatter(key) << "\";" << std::endl;
+    if (min_i == std::numeric_limits<size_t>::max()) {
+      min_i = 0;
+    }
+
+    // We will enforce a grid-like layout with shared rows:
+    // row 1: GP factor row
+    // row 2: pose row (X and x)
+    // row 3: vel row  (V and v)
+    // row 4: omega row (W and w)
+    // row 5: bias row (B and b)
+    // row 6: IMU factor row
+    // accel row: A and a (if present) is placed between bias and IMU
+    enum class RowType { kPose, kVel, kOmega, kBias, kAccel };
+    const std::vector<RowType> rowOrder = {RowType::kPose,
+                                           RowType::kVel,
+                                           RowType::kOmega,
+                                           RowType::kBias,
+                                           RowType::kAccel};
+
+    auto pickSymbolForRow = [&](size_t i, RowType row) -> std::optional<char> {
+      auto it = nodes.find(i);
+      if (it == nodes.end()) return std::nullopt;
+      const auto& cmap = it->second;
+      switch (row) {
+        case RowType::kPose: {
+          if (cmap.count('X')) return 'X';
+          if (cmap.count('x')) return 'x';
+          return std::nullopt;
+        }
+        case RowType::kVel: {
+          if (cmap.count('V')) return 'V';
+          if (cmap.count('v')) return 'v';
+          return std::nullopt;
+        }
+        case RowType::kOmega: {
+          if (cmap.count('W')) return 'W';
+          if (cmap.count('w')) return 'w';
+          return std::nullopt;
+        }
+        case RowType::kBias: {
+          if (cmap.count('B')) return 'B';
+          if (cmap.count('b')) return 'b';
+          return std::nullopt;
+        }
+        case RowType::kAccel: {
+          if (cmap.count('A')) return 'A';
+          if (cmap.count('a')) return 'a';
+          return std::nullopt;
         }
       }
-      slot++;
+      return std::nullopt;
+    };
+
+    // ---- DOT header ----
+    dot_file << "digraph FactorGraph {\n";
+    dot_file << "  rankdir=LR;\n";
+    dot_file << "  splines=true;\n";
+    dot_file << "  nodesep=0.35;\n";
+    dot_file << "  ranksep=0.70;\n";
+    dot_file << "  node [shape=circle];\n\n";
+
+    // ---- variable nodes ----
+    dot_file << "  // Variable nodes\n";
+    for (const auto& [i, cmap] : nodes) {
+      for (const auto& [c, name] : cmap) {
+        // group=t<i> helps keep a column per time index
+        dot_file << "  \"" << name << "\""
+                 << " [style=filled, fillcolor=lightblue, label=\"" << name
+                 << "\", group=\"t" << i << "\"];\n";
+      }
     }
-    
-    dot_file << "}" << std::endl;
+    dot_file << "\n";
+
+    // ---- layout constraints (grid) ----
+    dot_file << "  // Layout constraints (grid)\n";
+
+    auto has = [&](size_t i, char c) -> bool {
+      auto it = nodes.find(i);
+      if (it == nodes.end()) return false;
+      return it->second.count(c) != 0;
+    };
+
+    // Enforce vertical order inside each column using invisible edges
+    for (size_t i = min_i; i <= max_i; ++i) {
+      std::string prev;
+      for (RowType row : rowOrder) {
+        auto copt = pickSymbolForRow(i, row);
+        if (!copt.has_value()) continue;
+        const char c = *copt;
+        const std::string cur = nodes[i][c];
+        if (!prev.empty()) {
+          dot_file << "  \"" << prev << "\" -> \"" << cur
+                   << "\" [style=invis, weight=50];\n";
+        }
+        prev = cur;
+      }
+    }
+
+    // Enforce left-to-right ordering along pose row (X/x) using invisible heavy
+    // edges
+    for (size_t i = min_i; i < max_i; ++i) {
+      auto c1 = pickSymbolForRow(i, RowType::kPose);
+      auto c2 = pickSymbolForRow(i + 1, RowType::kPose);
+      if (c1.has_value() && c2.has_value()) {
+        dot_file << "  \"" << nodes[i][*c1] << "\" -> \"" << nodes[i + 1][*c2]
+                 << "\" [style=invis, weight=200];\n";
+      }
+    }
+    dot_file << "\n";
+
+    // ---- row constraints (same rank) ----
+    dot_file << "  // Row constraints (same rank)\n";
+    {
+      std::vector<std::string> pose_nodes;
+      std::vector<std::string> vel_nodes;
+      std::vector<std::string> omega_nodes;
+      std::vector<std::string> bias_nodes;
+      std::vector<std::string> accel_nodes;
+      for (const auto& [i, cmap] : nodes) {
+        if (cmap.count('X')) pose_nodes.push_back(cmap.at('X'));
+        if (cmap.count('x')) pose_nodes.push_back(cmap.at('x'));
+        if (cmap.count('V')) vel_nodes.push_back(cmap.at('V'));
+        if (cmap.count('v')) vel_nodes.push_back(cmap.at('v'));
+        if (cmap.count('W')) omega_nodes.push_back(cmap.at('W'));
+        if (cmap.count('w')) omega_nodes.push_back(cmap.at('w'));
+        if (cmap.count('B')) bias_nodes.push_back(cmap.at('B'));
+        if (cmap.count('b')) bias_nodes.push_back(cmap.at('b'));
+        if (cmap.count('A')) accel_nodes.push_back(cmap.at('A'));
+        if (cmap.count('a')) accel_nodes.push_back(cmap.at('a'));
+      }
+      auto emit_rank = [&](const std::vector<std::string>& list) {
+        if (list.empty()) return;
+        dot_file << "  { rank=same;";
+        for (const auto& n : list) {
+          dot_file << " \"" << n << "\";";
+        }
+        dot_file << " }\n";
+      };
+      emit_rank(pose_nodes);
+      emit_rank(vel_nodes);
+      emit_rank(omega_nodes);
+      emit_rank(bias_nodes);
+      emit_rank(accel_nodes);
+    }
+    dot_file << "\n";
+
+    // ---- factor nodes and edges ----
+    dot_file << "  // Factor nodes and edges\n";
+    size_t slot = 0;
+    std::vector<std::string> imu_factors;
+    std::vector<std::string> gp_factors;
+    std::vector<std::string> other_factors;
+    for (const auto& factor : graph) {
+      if (!factor || factor->keys().empty()) {
+        ++slot;
+        continue;
+      }
+
+      // ---- skip reprojection/smart factors (your previous logic) ----
+      const auto* smart_factor =
+          dynamic_cast<const gtsam::SmartStereoProjectionPoseFactor*>(
+              factor.get());
+      const auto* stereo_reprojection = dynamic_cast<
+          const gtsam::GenericStereoFactor<gtsam::Pose3, gtsam::Point3>*>(
+          factor.get());
+      const auto* mono_reprojection = dynamic_cast<
+          const gtsam::GenericProjectionFactor<gtsam::Pose3, gtsam::Point3>*>(
+          factor.get());
+
+      if (smart_factor || stereo_reprojection || mono_reprojection) {
+        ++slot;
+        continue;
+      }
+
+      // ---- detect IMU / GP (your previous logic) ----
+      const auto* imu_factor =
+          dynamic_cast<const gtsam::CombinedImuFactor*>(factor.get());
+      const auto* imu_factor_legacy =
+          dynamic_cast<const gtsam::ImuFactor*>(factor.get());
+
+      const auto* gp_wnoa =
+          dynamic_cast<const fgo::factor::GPWNOAPrior*>(factor.get());
+      const auto* gp_wnoj =
+          dynamic_cast<const fgo::factor::GPWNOJPrior*>(factor.get());
+      const auto* gp_wnoj_full =
+          dynamic_cast<const fgo::factor::GPWNOJPriorFull*>(factor.get());
+      const auto* gp_singer =
+          dynamic_cast<const fgo::factor::GPSingerPrior*>(factor.get());
+      const auto* gp_singer_full =
+          dynamic_cast<const fgo::factor::GPSingerPriorFull*>(factor.get());
+
+      const bool is_imu =
+          (imu_factor != nullptr) || (imu_factor_legacy != nullptr);
+      const bool is_gp = (gp_wnoa != nullptr) || (gp_wnoj != nullptr) ||
+                         (gp_wnoj_full != nullptr) || (gp_singer != nullptr) ||
+                         (gp_singer_full != nullptr);
+
+      const std::string factor_name = "f" + std::to_string(slot);
+      std::string factor_label = factor_name;
+      std::string factor_color = "lightcoral";
+
+      if (is_imu) {
+        factor_label = "IMU";
+        factor_color = "khaki";  // optional: visually different
+      } else if (is_gp) {
+        factor_label = "GP";
+        factor_color = "palegreen";  // optional: visually different
+      }
+
+      dot_file << "  \"" << factor_name << "\""
+               << " [shape=box, style=filled, fillcolor=" << factor_color
+               << ", label=\"" << factor_label << "\"];\n";
+      if (is_imu) {
+        imu_factors.push_back(factor_name);
+      } else if (is_gp) {
+        gp_factors.push_back(factor_name);
+      } else {
+        other_factors.push_back(factor_name);
+      }
+
+      // ---- edges (IMPORTANT: use keyLabel, not DefaultKeyFormatter) ----
+      for (const auto& key : factor->keys()) {
+        const std::string v = keyLabel(key);
+
+        // If this variable wasn't in "values", Graphviz would create a new
+        // node. To avoid that, only draw edge if we know the variable node
+        // exists.
+        const char c = keyChar(key);
+        const size_t i = keyIndex(key);
+        if (!has(i, c)) continue;
+
+        dot_file << "  \"" << factor_name << "\" -> \"" << v << "\";\n";
+      }
+
+      ++slot;
+    }
+
+    // ---- factor row constraints ----
+    if (!imu_factors.empty()) {
+      dot_file << "  { rank=same;";
+      for (const auto& n : imu_factors) dot_file << " \"" << n << "\";";
+      dot_file << " }\n";
+    }
+    if (!gp_factors.empty()) {
+      dot_file << "  { rank=same;";
+      for (const auto& n : gp_factors) dot_file << " \"" << n << "\";";
+      dot_file << " }\n";
+    }
+    if (!other_factors.empty()) {
+      dot_file << "  { rank=same;";
+      for (const auto& n : other_factors) dot_file << " \"" << n << "\";";
+      dot_file << " }\n";
+    }
+
+    // ---- explicit row ordering constraints ----
+    auto first_node = [](const std::vector<std::string>& list) -> std::string {
+      return list.empty() ? std::string() : list.front();
+    };
+    const std::string gp_anchor = first_node(gp_factors);
+    const std::string imu_anchor = first_node(imu_factors);
+    const std::string other_anchor = first_node(other_factors);
+
+    auto first_in_row = [&](RowType row) -> std::string {
+      for (const auto& [i, cmap] : nodes) {
+        auto copt = pickSymbolForRow(i, row);
+        if (copt.has_value()) return cmap.at(*copt);
+      }
+      return std::string();
+    };
+
+    const std::string pose_anchor = first_in_row(RowType::kPose);
+    const std::string vel_anchor = first_in_row(RowType::kVel);
+    const std::string omega_anchor = first_in_row(RowType::kOmega);
+    const std::string bias_anchor = first_in_row(RowType::kBias);
+    const std::string accel_anchor = first_in_row(RowType::kAccel);
+
+    auto add_order = [&](const std::string& above, const std::string& below) {
+      if (above.empty() || below.empty()) return;
+      dot_file << "  \"" << above << "\" -> \"" << below
+               << "\" [style=invis, weight=1000];\n";
+    };
+
+    // Desired ordering (top -> bottom):
+    // GP factor row -> pose row -> vel row -> omega row -> bias row -> accel
+    // row (optional) -> IMU factor row
+    std::string prev;
+    if (!gp_anchor.empty()) {
+      prev = gp_anchor;
+    }
+    if (!pose_anchor.empty()) {
+      add_order(prev, pose_anchor);
+      prev = pose_anchor;
+    }
+    if (!vel_anchor.empty()) {
+      add_order(prev, vel_anchor);
+      prev = vel_anchor;
+    }
+    if (!omega_anchor.empty()) {
+      add_order(prev, omega_anchor);
+      prev = omega_anchor;
+    }
+    if (!bias_anchor.empty()) {
+      add_order(prev, bias_anchor);
+      prev = bias_anchor;
+    }
+    if (!accel_anchor.empty()) {
+      add_order(prev, accel_anchor);
+      prev = accel_anchor;
+    }
+    if (!imu_anchor.empty()) {
+      add_order(prev, imu_anchor);
+      prev = imu_anchor;
+    }
+    if (!other_anchor.empty()) {
+      add_order(prev, other_anchor);
+    }
+
+    dot_file << "}\n";
     dot_file.close();
-    
-    LOG(INFO) << "Successfully saved factor graph to: " << full_path;
-    LOG(INFO) << "View with: dot -Tpng " << full_path << " -o " 
-              << filename << ".png";
+
+    // LOG(INFO) << "Successfully saved factor graph to: " << full_path;
+    // LOG(INFO) << "View with: dot -Tpng " << full_path << " -o " << filename
+    // << ".png";
     return true;
+
   } catch (const std::exception& e) {
     LOG(ERROR) << "Failed to save factor graph as .dot: " << e.what();
     return false;
   }
 }
 
-void VioBackend::logFactorGraphDebugInfo(const gtsam::NonlinearFactorGraph& graph,
-                                        const gtsam::Values& values,
-                                        const std::string& context_label) const {
+void VioBackend::logFactorGraphDebugInfo(
+    const gtsam::NonlinearFactorGraph& graph,
+    const gtsam::Values& values,
+    const std::string& context_label) const {
   if (!backend_params_.enable_factor_graph_debug_logging_) {
     return;  // Debug logging disabled
   }
-  
+
   LOG(WARNING) << "========================================";
   LOG(WARNING) << "FACTOR GRAPH DEBUG INFO: " << context_label;
   LOG(WARNING) << "========================================";
-  
+
   // Generate timestamp-based filename
   auto now = std::chrono::system_clock::now();
   auto timestamp = std::chrono::duration_cast<std::chrono::milliseconds>(
-      now.time_since_epoch()).count();
+                       now.time_since_epoch())
+                       .count();
   std::string base_filename = context_label + "_" + std::to_string(timestamp);
-  
+
   // 1. Print factor keys to log
   printFactorKeys(graph, "Factor Keys for " + context_label);
-  
+
   // 2. Save to .g2o format
   if (saveFactorGraphAsG2o(graph, values, base_filename)) {
     LOG(INFO) << "Saved .g2o file for offline analysis";
   }
-  
+
   // 3. Save to .dot format
   if (saveFactorGraphAsDot(graph, values, base_filename)) {
     LOG(INFO) << "Saved .dot file for GraphViz visualization";
   }
-  
+
   // 4. Print summary statistics
   LOG(INFO) << "Graph statistics:";
   LOG(INFO) << "  - Total factors: " << graph.size();
   LOG(INFO) << "  - Total values: " << values.size();
   LOG(INFO) << "  - Graph error: " << graph.error(values);
-  
+
   LOG(WARNING) << "========================================";
 }
 
@@ -3236,26 +3929,99 @@ void VioBackend::saveFactorGraphAfterOptimization(int iteration) {
   if (!backend_params_.enable_factor_graph_debug_logging_) {
     return;  // Debug logging disabled
   }
-  
+  static bool logged_save_dirs = false;
+  if (!logged_save_dirs) {
+    LOG(INFO) << "VioBackend: Factor graph save full dir: "
+              << backend_params_.factor_graph_debug_save_full_dir_;
+    LOG(INFO) << "VioBackend: Factor graph save window dir: "
+              << backend_params_.factor_graph_debug_save_window_dir_;
+    logged_save_dirs = true;
+  }
+
   // Get current factor graph and values from smoother
   gtsam::NonlinearFactorGraph current_graph = smoother_->getFactors();
   gtsam::Values current_values = smoother_->calculateEstimate();
-  
-  // Generate filename with iteration number
-  std::ostringstream filename_ss;
-  filename_ss << "factor_graph_after_optimization_iter" << iteration;
-  std::string base_filename = filename_ss.str();
-  
-  // Save .g2o file
-  if (saveFactorGraphAsG2o(current_graph, current_values, base_filename)) {
-    LOG(INFO) << "VioBackend: Saved factor graph .g2o file (iteration " << iteration << ")";
+
+  // Full graph save (original behavior)
+  if (backend_params_.factor_graph_debug_save_full_graph_) {
+    std::ostringstream filename_ss;
+    filename_ss << "factor_graph_after_optimization_iter" << iteration;
+    std::string base_filename = filename_ss.str();
+
+    std::string original_dir = backend_params_.factor_graph_debug_save_dir_;
+    const_cast<BackendParams&>(backend_params_).factor_graph_debug_save_dir_ =
+        backend_params_.factor_graph_debug_save_full_dir_;
+
+    if (saveFactorGraphAsG2o(current_graph, current_values, base_filename)) {
+      LOG(INFO) << "VioBackend: Saved full factor graph .g2o file (iteration "
+                << iteration << ")";
+    }
+    if (saveFactorGraphAsDot(current_graph, current_values, base_filename)) {
+      LOG(INFO) << "VioBackend: Saved full factor graph .dot file (iteration "
+                << iteration << ")";
+    }
+
+    const_cast<BackendParams&>(backend_params_).factor_graph_debug_save_dir_ =
+        original_dir;
   }
-  
-  // Save .dot file
-  if (saveFactorGraphAsDot(current_graph, current_values, base_filename)) {
-    LOG(INFO) << "VioBackend: Saved factor graph .dot file (iteration " << iteration << ")";
+
+  // Window graph save (local window)
+  if (backend_params_.factor_graph_debug_save_window_graph_) {
+    gtsam::Values window_values;
+    const auto& timestamps = smoother_->timestamps();
+    for (const auto& key_ts : timestamps) {
+      if (current_values.exists(key_ts.first)) {
+        window_values.insert(key_ts.first, current_values.at(key_ts.first));
+      }
+    }
+
+    gtsam::NonlinearFactorGraph window_graph;
+    size_t dropped_factors = 0;
+    for (const auto& factor : current_graph) {
+      if (!factor || factor->keys().empty()) {
+        continue;
+      }
+      bool all_keys_present = true;
+      for (const auto& key : factor->keys()) {
+        if (!window_values.exists(key)) {
+          all_keys_present = false;
+          break;
+        }
+      }
+      if (all_keys_present) {
+        window_graph.push_back(factor);
+      } else {
+        dropped_factors++;
+      }
+    }
+
+    std::ostringstream filename_ss;
+    filename_ss << "factor_graph_window_iter" << iteration;
+    std::string base_filename = filename_ss.str();
+
+    std::string original_dir = backend_params_.factor_graph_debug_save_dir_;
+    const_cast<BackendParams&>(backend_params_).factor_graph_debug_save_dir_ =
+        backend_params_.factor_graph_debug_save_window_dir_;
+
+    if (saveFactorGraphAsG2o(window_graph, window_values, base_filename)) {
+      LOG(INFO)
+          << "VioBackend: Saved windowed factor graph .g2o file (iteration "
+          << iteration << ", factors=" << window_graph.size()
+          << ", values=" << window_values.size()
+          << ", dropped_factors=" << dropped_factors << ")";
+    }
+    // TODO: [label="d0"]
+    if (saveFactorGraphAsDot(window_graph, window_values, base_filename)) {
+      LOG(INFO)
+          << "VioBackend: Saved windowed factor graph .dot file (iteration "
+          << iteration << ", factors=" << window_graph.size()
+          << ", values=" << window_values.size()
+          << ", dropped_factors=" << dropped_factors << ")";
+    }
+
+    const_cast<BackendParams&>(backend_params_).factor_graph_debug_save_dir_ =
+        original_dir;
   }
 }
 
 }  // namespace VIO.
-

@@ -19,6 +19,10 @@
 
 #include "kimera-vio/integration/GraphTimeCentricBackendAdapter.h"
 #include "kimera-vio/backend/VioBackend.h"
+#include "kimera-vio/imu-frontend/ImuFrontend.h"
+#include "kimera-vio/utils/UtilsNumerical.h"
+#include <gtsam/navigation/ImuFactor.h>
+#include <gtsam/navigation/CombinedImuFactor.h>
 #include <iostream>
 #include <sstream>
 #include <chrono>
@@ -291,34 +295,6 @@ fgo::integration::KimeraIntegrationParams GraphTimeCentricBackendAdapter::create
   return params;
 }
 
-bool GraphTimeCentricBackendAdapter::bufferNonKeyframeState(
-    const Timestamp& timestamp,
-    const gtsam::Pose3& pose,
-    const gtsam::Vector3& velocity,
-    const gtsam::imuBias::ConstantBias& bias) {
-  if (!initialized_) {
-    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot buffer state";
-    return false;
-  }
-  
-  std::lock_guard<std::mutex> lock(state_buffer_mutex_);
-  
-  BufferedState buffered_state;
-  buffered_state.timestamp = timestamp;
-  buffered_state.pose = pose;
-  buffered_state.velocity = velocity;
-  buffered_state.bias = bias;
-  
-  non_keyframe_buffer_.push_back(buffered_state);
-  
-  const double timestamp_sec = timestampToSeconds(timestamp);
-  LOG(INFO) << "GraphTimeCentricBackendAdapter: buffered non-keyframe state at t=" 
-            << std::fixed << std::setprecision(6) << timestamp_sec
-            << " (buffer size: " << non_keyframe_buffer_.size() << ")";
-  
-  return true;
-}
-
 fgo::integration::StateHandle GraphTimeCentricBackendAdapter::addKeyframeState(
     const Timestamp& timestamp,
     FrameId frame_id,
@@ -390,6 +366,8 @@ fgo::integration::StateHandle GraphTimeCentricBackendAdapter::bootstrapInitialSt
       state_timestamps_.push_back(keyframe_timestamp_sec);
       num_states_ = std::max(num_states_, handle.index);
       keyframe_state_handles_[frame_id] = handle;
+      last_state_handle_ = handle;
+      has_last_state_handle_ = true;
       LOG(INFO) << "GraphTimeCentricBackendAdapter: bootstrapped state index "
                 << handle.index << " at timestamp " << handle.timestamp;
     } else {
@@ -401,6 +379,34 @@ fgo::integration::StateHandle GraphTimeCentricBackendAdapter::bootstrapInitialSt
   }
 
   return handle;
+}
+
+bool GraphTimeCentricBackendAdapter::addImuFactorBetweenHandles(
+    const fgo::integration::StateHandle& from_handle,
+    const fgo::integration::StateHandle& to_handle,
+    const ImuFrontend::PimPtr& pim,
+    const std::optional<OmegaAtState>& omega_from,
+    const std::optional<OmegaAtState>& omega_to) {
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized";
+    return false;
+  }
+  if (!pim) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: null PIM, cannot add IMU factor";
+    return false;
+  }
+  if (!from_handle.valid || !to_handle.valid) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: invalid state handles for IMU factor";
+    return false;
+  }
+
+  if (omega_from.has_value() && omega_to.has_value()) {
+    return integration_interface_->addImuFactorWithOmega(
+        from_handle, to_handle, *pim, *omega_from, *omega_to);
+  }
+
+  return integration_interface_->addImuFactorBetween(
+      from_handle, to_handle, pim);
 }
 
 bool GraphTimeCentricBackendAdapter::addImuFactorBetween(
@@ -483,6 +489,267 @@ bool GraphTimeCentricBackendAdapter::addImuFactorWithOmega(
   return true;
 }
 
+bool GraphTimeCentricBackendAdapter::addGPFactor(
+    FrameId from_id,
+    FrameId to_id,
+    const gtsam::PreintegrationType& pim,
+    const OmegaAtState& omega_from,
+    const OmegaAtState& omega_to) {
+  
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized";
+    return false;
+  }
+  
+  auto prev_it = keyframe_state_handles_.find(from_id);
+  auto curr_it = keyframe_state_handles_.find(to_id);
+  
+  if (prev_it == keyframe_state_handles_.end() ||
+      curr_it == keyframe_state_handles_.end()) {
+    LOG(WARNING) << "GraphTimeCentricBackendAdapter: cannot add GP factor between frame "
+                 << from_id << " and " << to_id << " (state handle missing)";
+    return false;
+  }
+  
+  if (!integration_interface_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: integration interface not initialized";
+    return false;
+  }
+  
+  const double dt = pim.deltaTij();
+  bool success = integration_interface_->addGPMotionPrior(
+      prev_it->second,
+      curr_it->second,
+      dt,
+      omega_from,
+      omega_to);
+  
+  if (!success) {
+    LOG(WARNING) << "GraphTimeCentricBackendAdapter: failed to add GP factor between frame "
+                 << from_id << " and " << to_id;
+    return false;
+  }
+  
+  return true;
+}
+
+bool GraphTimeCentricBackendAdapter::addOmegaStateAndGPPrior(
+    FrameId from_id,
+    FrameId to_id,
+    const gtsam::PreintegrationType& pim,
+    const OmegaAtState& omega_from,
+    const OmegaAtState& omega_to) {
+  return addGPFactor(from_id, to_id, pim, omega_from, omega_to);
+}
+
+fgo::integration::StateHandle GraphTimeCentricBackendAdapter::addNonKeyframeState(
+    const Timestamp& timestamp,
+    const gtsam::Pose3& pose,
+    const gtsam::Vector3& velocity,
+    const gtsam::imuBias::ConstantBias& bias) {
+  fgo::integration::StateHandle handle;
+
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot add non-keyframe";
+    return handle;
+  }
+
+  const double timestamp_sec = timestampToSeconds(timestamp);
+  LOG(INFO) << "GraphTimeCentricBackendAdapter: adding non-keyframe at t="
+            << std::fixed << std::setprecision(6) << timestamp_sec;
+
+  try {
+    handle = integration_interface_->addNonKeyframeState(
+        timestamp_sec, pose, velocity, bias);
+
+    if (handle.valid) {
+      state_timestamps_.push_back(timestamp_sec);
+      num_states_++;
+      non_keyframe_state_handles_.push_back(handle);
+      LOG(INFO) << "GraphTimeCentricBackendAdapter: created non-keyframe state "
+                << handle.index << " at timestamp " << handle.timestamp
+                << " (total states: " << num_states_ << ")";
+    } else {
+      LOG(WARNING) << "GraphTimeCentricBackendAdapter: failed to create non-keyframe state at t="
+                   << timestamp_sec;
+    }
+  } catch (const std::exception& e) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: failed to add non-keyframe: "
+               << e.what();
+  }
+
+  return handle;
+}
+
+void GraphTimeCentricBackendAdapter::setNonKeyframeBase(FrameId keyframe_id) {
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot set non-keyframe base";
+    return;
+  }
+  integration_interface_->setNonKeyframeBase(static_cast<size_t>(keyframe_id));
+}
+
+fgo::integration::StateHandle GraphTimeCentricBackendAdapter::getKeyframeStateHandle(
+    FrameId frame_id) const {
+  auto it = keyframe_state_handles_.find(frame_id);
+  if (it == keyframe_state_handles_.end()) {
+    return fgo::integration::StateHandle();
+  }
+  return it->second;
+}
+
+bool GraphTimeCentricBackendAdapter::addImuFactorBetweenStateHandles(
+    const fgo::integration::StateHandle& from_handle,
+    const fgo::integration::StateHandle& to_handle,
+    const ImuFrontend::PimPtr& pim) {
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot add IMU factor";
+    return false;
+  }
+  if (!pim) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: null PIM for IMU factor";
+    return false;
+  }
+  if (!from_handle.valid || !to_handle.valid) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: invalid state handles for IMU factor";
+    return false;
+  }
+  return integration_interface_->addImuFactorBetween(from_handle, to_handle, pim);
+}
+
+std::vector<GraphTimeCentricBackendAdapter::NonKeyframeNode>
+GraphTimeCentricBackendAdapter::addNonKeyframeStatesFromImuCache(
+    FrameId base_kf_id,
+    const std::vector<ImuPacketCache>& imu_packet_cache,
+    const Timestamp& interval_start,
+    const Timestamp& interval_end,
+    double spacing_s,
+    const gtsam::NavState& navstate_start,
+    const gtsam::imuBias::ConstantBias& bias,
+    const gtsam::PreintegrationType& reference_pim) {
+  std::vector<NonKeyframeNode> nodes;
+
+  if (!initialized_) {
+    LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot add non-keyframes";
+    return nodes;
+  }
+  if (spacing_s <= 0.0 || imu_packet_cache.empty()) {
+    return nodes;
+  }
+
+  setNonKeyframeBase(base_kf_id);
+
+  if (interval_end <= interval_start) {
+    return nodes;
+  }
+  const double interval_len = UtilsNumerical::NsecToSec(interval_end - interval_start);
+  const int num_targets = static_cast<int>(std::floor(interval_len / spacing_s)) - 1;
+  if (num_targets <= 0) {
+    return nodes;
+  }
+
+  size_t total_imu = 0;
+  for (const auto& pkt : imu_packet_cache) {
+    total_imu += static_cast<size_t>(pkt.imu_stamps.cols());
+  }
+  if (total_imu == 0) {
+    return nodes;
+  }
+
+  ImuStampS imu_stamps(1, static_cast<int>(total_imu));
+  ImuAccGyrS imu_accgyr(6, static_cast<int>(total_imu));
+  size_t filled = 0;
+  for (const auto& pkt : imu_packet_cache) {
+    const auto cols = static_cast<size_t>(pkt.imu_stamps.cols());
+    for (size_t i = 0; i < cols; ++i) {
+      imu_stamps(0, static_cast<int>(filled)) = pkt.imu_stamps(0, static_cast<int>(i));
+      imu_accgyr.col(static_cast<int>(filled)) = pkt.imu_acc_gyrs.col(static_cast<int>(i));
+      ++filled;
+    }
+  }
+
+  size_t imu_idx = 0;
+  size_t last_used_imu_idx = 0;
+  bool has_last_used = false;
+  for (int i = 1; i <= num_targets; ++i) {
+    const Timestamp target_ts =
+        interval_start + UtilsNumerical::SecToNsec(spacing_s * i);
+    while (imu_idx < total_imu &&
+           imu_stamps(0, static_cast<int>(imu_idx)) < target_ts) {
+      ++imu_idx;
+    }
+    if (imu_idx >= total_imu) {
+      break;
+    }
+    if (has_last_used && imu_idx <= last_used_imu_idx) {
+      continue;
+    }
+    if (imu_idx < 1) {
+      continue;
+    }
+
+    const int prefix_len = static_cast<int>(imu_idx + 1);
+    ImuStampS imu_stamps_prefix = imu_stamps.block(0, 0, 1, prefix_len);
+    ImuAccGyrS imu_accgyr_prefix = imu_accgyr.block(0, 0, 6, prefix_len);
+    auto make_pim_like = [&](const gtsam::PreintegrationType& ref)
+        -> ImuFrontend::PimPtr {
+      if (auto combined =
+              dynamic_cast<const gtsam::PreintegratedCombinedMeasurements*>(&ref)) {
+        auto params_base = combined->params();
+        auto params = boost::dynamic_pointer_cast<
+            gtsam::PreintegratedCombinedMeasurements::Params>(params_base);
+        if (!params) {
+          return nullptr;
+        }
+        return std::make_shared<gtsam::PreintegratedCombinedMeasurements>(params, bias);
+      }
+      if (auto regular =
+              dynamic_cast<const gtsam::PreintegratedImuMeasurements*>(&ref)) {
+        auto params = regular->params();
+        return std::make_shared<gtsam::PreintegratedImuMeasurements>(params, bias);
+      }
+      return nullptr;
+    };
+
+    ImuFrontend::PimPtr pim_partial = make_pim_like(reference_pim);
+    if (!pim_partial) {
+      LOG(ERROR) << "GraphTimeCentric: unknown PIM type for non-keyframe preintegration";
+      continue;
+    }
+    for (int k = 0; k < imu_stamps_prefix.cols() - 1; ++k) {
+      const gtsam::Vector3& measured_acc = imu_accgyr_prefix.block<3, 1>(0, k);
+      const gtsam::Vector3& measured_omega = imu_accgyr_prefix.block<3, 1>(3, k);
+      const double delta_t =
+          UtilsNumerical::NsecToSec(imu_stamps_prefix(k + 1) - imu_stamps_prefix(k));
+      if (delta_t <= 0.0) {
+        continue;
+      }
+      pim_partial->integrateMeasurement(measured_acc, measured_omega, delta_t);
+    }
+    if (!pim_partial) {
+      LOG(WARNING) << "GraphTimeCentric: failed to preintegrate IMU for non-keyframe";
+      continue;
+    }
+
+    const gtsam::NavState navstate_nk =
+        pim_partial->predict(navstate_start, bias);
+    const Timestamp nk_timestamp =
+        imu_stamps(0, static_cast<int>(imu_idx));
+    auto nk_handle = addNonKeyframeState(
+        nk_timestamp,
+        navstate_nk.pose(),
+        navstate_nk.velocity(),
+        bias);
+    if (nk_handle.valid) {
+      nodes.push_back({nk_timestamp, nk_handle, imu_idx});
+    }
+    last_used_imu_idx = imu_idx;
+    has_last_used = true;
+  }
+
+  return nodes;
+}
+
 bool GraphTimeCentricBackendAdapter::optimizeGraph() {
   if (!initialized_) {
     LOG(ERROR) << "GraphTimeCentricBackendAdapter: not initialized, cannot optimize";
@@ -519,6 +786,25 @@ bool GraphTimeCentricBackendAdapter::optimizeGraph() {
   if (!build_result) {
     LOG(WARNING) << "GraphTimeCentricBackendAdapter: no incremental update available";
     return false;
+  }
+
+  // Filter out values that already exist in the smoother to avoid duplicate-key errors.
+  gtsam::Values smoother_values = vio_backend_smoother_->calculateEstimate();
+  std::vector<gtsam::Key> duplicate_keys;
+  duplicate_keys.reserve(packet.values.size());
+  for (auto it = packet.values.begin(); it != packet.values.end(); ++it) {
+    if (smoother_values.exists(it->key)) {
+      duplicate_keys.push_back(it->key);
+    }
+  }
+  if (!duplicate_keys.empty()) {
+    for (const auto& key : duplicate_keys) {
+      packet.values.erase(key);
+      packet.key_timestamps.erase(key);
+    }
+    LOG(WARNING) << "GraphTimeCentricBackendAdapter: filtered "
+                 << duplicate_keys.size()
+                 << " duplicate keys already in smoother values";
   }
 
   // Debug contents of incremental update
@@ -685,17 +971,12 @@ size_t GraphTimeCentricBackendAdapter::getNumBufferedIMU() const {
   return 0; // IMU buffer not implemented in current design
 }
 
-size_t GraphTimeCentricBackendAdapter::getNumBufferedStates() const {
-  std::lock_guard<std::mutex> lock(state_buffer_mutex_);
-  return non_keyframe_buffer_.size();
-}
-
 std::string GraphTimeCentricBackendAdapter::getStatistics() const {
   std::ostringstream oss;
   oss << "GraphTimeCentricBackendAdapter Statistics:\n";
   oss << "  Initialized: " << (initialized_ ? "yes" : "no") << "\n";
   oss << "  Num states: " << num_states_ << "\n";
-  oss << "  Num buffered non-keyframes: " << getNumBufferedStates() << "\n";
+  // oss << "  Num buffered non-keyframes: " << getNumBufferedStates() << "\n";
   oss << "  Last optimization time: " << last_optimization_time_ << " s\n";
   return oss.str();
 }

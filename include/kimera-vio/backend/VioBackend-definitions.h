@@ -47,9 +47,9 @@ using gtsam::StereoPoint2;
 using StereoCalibPtr = gtsam::Cal3_S2Stereo::shared_ptr;
 
 using SymbolChar = unsigned char;
-static constexpr SymbolChar kPoseSymbolChar = 'x';
-static constexpr SymbolChar kVelocitySymbolChar = 'v';
-static constexpr SymbolChar kImuBiasSymbolChar = 'b';
+static constexpr SymbolChar kPoseSymbolChar = 'X';
+static constexpr SymbolChar kVelocitySymbolChar = 'V';
+static constexpr SymbolChar kImuBiasSymbolChar = 'B';
 static constexpr SymbolChar kLandmarkSymbolChar = 'l';
 
 #define INCREMENTAL_SMOOTHER

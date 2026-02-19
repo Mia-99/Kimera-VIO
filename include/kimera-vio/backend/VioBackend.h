@@ -606,6 +606,11 @@ class VioBackend {
   // Debug info.
   DebugVioInfo debug_info_;
 
+  // GraphTimeCentric: track last state for frame-to-frame PIM propagation.
+  bool gtc_has_last_state_ = false;
+  gtsam::NavState gtc_last_navstate_;
+  Timestamp gtc_last_timestamp_ = 0;
+
   // To print smoother info, useful when looking for optimization bugs.
   bool debug_smoother_ = false;
 
