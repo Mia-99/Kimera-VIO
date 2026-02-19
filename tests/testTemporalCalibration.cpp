@@ -83,6 +83,7 @@ FrontendOutputPacketBase::Ptr makeOutput(
         fake_frame,
         ImuFrontend::PimPtr(nullptr),
         ImuAccGyrS(6, 1),
+        std::nullopt,
         cv::Mat(),
         DebugTrackerInfo());
   } else {

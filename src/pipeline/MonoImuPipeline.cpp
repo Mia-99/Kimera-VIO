@@ -17,7 +17,9 @@
 #include <gflags/gflags.h>
 #include <glog/logging.h>
 
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "kimera-vio/backend/VioBackendFactory.h"
 #include "kimera-vio/frontend/MonoVisionImuFrontend-definitions.h"
@@ -115,7 +117,9 @@ MonoImuPipeline::MonoImuPipeline(const VioParams& params,
             converted_output->imu_acc_gyrs_,
             converted_output->body_lkf_OdomPose_body_kf_,
             converted_output->body_kf_world_OdomVel_body_kf_,
-            converted_output->is_keyframe_));
+            converted_output->is_keyframe_,
+            converted_output->frame_relative_pose_cache_km1_k_,
+            converted_output->imu_packet_cache_));
         
         VLOG(5) << "Frontend output keyframe at t=" << converted_output->timestamp_ 
                 << ", pushed to Backend.";

@@ -20,6 +20,7 @@
 #include <gtsam_unstable/nonlinear/IncrementalFixedLagSmoother.h>
 #include <gtsam_unstable/slam/SmartStereoProjectionPoseFactor.h>
 
+#include <optional>
 #include <vector>
 
 #include "kimera-vio/common/VioNavState.h"
@@ -28,6 +29,7 @@
 #include "kimera-vio/frontend/Tracker-definitions.h"
 #include "kimera-vio/imu-frontend/ImuFrontend-definitions.h"
 #include "kimera-vio/imu-frontend/ImuFrontend.h"
+#include "kimera-vio/imu-frontend/ImuPacketCache.h"
 #include "kimera-vio/pipeline/PipelinePayload.h"
 #include "kimera-vio/utils/Macros.h"
 #include "kimera-vio/utils/UtilsOpenCV.h"
@@ -239,14 +241,21 @@ struct BackendInput : public PipelinePayload {
       std::optional<gtsam::Pose3> body_lkf_OdomPose_body_kf = std::nullopt,
       std::optional<gtsam::Velocity3> body_kf_world_OdomVel_body_kf =
           std::nullopt,
-      bool is_keyframe = true)
+      bool is_keyframe = true,
+      std::optional<FrameRelativePoseCache> frame_relative_pose_cache_km1_k =
+          std::nullopt,
+      std::optional<std::vector<ImuPacketCache>> imu_packet_cache =
+          std::nullopt)
       : PipelinePayload(timestamp_kf_nsec),
         status_stereo_measurements_kf_(status_stereo_measurements_kf),
         pim_(pim),
         imu_acc_gyrs_(imu_acc_gyrs),
         body_lkf_OdomPose_body_kf_(body_lkf_OdomPose_body_kf),
         body_kf_world_OdomVel_body_kf_(body_kf_world_OdomVel_body_kf),
-        is_keyframe_(is_keyframe) {}
+        is_keyframe_(is_keyframe),
+        frame_relative_pose_cache_km1_k_(
+            std::move(frame_relative_pose_cache_km1_k)),
+        imu_packet_cache_(std::move(imu_packet_cache)) {}
 
  public:
   const StatusStereoMeasurementsPtr status_stereo_measurements_kf_;
@@ -258,6 +267,8 @@ struct BackendInput : public PipelinePayload {
   // frame
   std::optional<gtsam::Velocity3> body_kf_world_OdomVel_body_kf_;
   bool is_keyframe_;  // Flag to distinguish keyframes from non-keyframes
+  std::optional<FrameRelativePoseCache> frame_relative_pose_cache_km1_k_;
+  std::optional<std::vector<ImuPacketCache>> imu_packet_cache_;
 
  public:
   void print() const {
@@ -282,6 +293,10 @@ struct BackendInput : public PipelinePayload {
           "\n\t Tracker Pose (stereo): ");
     }
     if (pim_) pim_->print("PIM : ");
+    if (frame_relative_pose_cache_km1_k_) {
+      LOG(INFO) << "Frame relative pose cache (km1->k): "
+                << frame_relative_pose_cache_km1_k_->size();
+    }
   }
 };
 

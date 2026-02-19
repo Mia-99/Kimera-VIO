@@ -15,7 +15,11 @@
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
+#include <gtsam/geometry/Pose3.h>
 #include "kimera-vio/backend/VioBackend-definitions.h"
 #include "kimera-vio/frontend/Camera.h"
 #include "kimera-vio/frontend/Frame.h"
@@ -39,7 +43,7 @@ class MonoVisionImuFrontend : public VisionImuFrontend {
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW;
 
  public:
-  MonoVisionImuFrontend(
+ MonoVisionImuFrontend(
       const FrontendParams& frontend_params,
       const ImuParams& imu_params,
       const ImuBias& imu_initial_bias,
@@ -49,6 +53,15 @@ class MonoVisionImuFrontend : public VisionImuFrontend {
       std::optional<OdometryParams> odom_params = std::nullopt);
 
   virtual ~MonoVisionImuFrontend();
+
+  inline const std::vector<ImuPacketCache>& getImuPacketCache() const {
+    return imu_packet_cache_;
+  }
+
+  inline const FrameRelativePoseCache&
+  getFrameRelativePoseCache() const {
+    return frame_relative_pose_cache_km1_k_;
+  }
 
  private:
   void processFirstFrame(const Frame& firstFrame);
@@ -104,6 +117,11 @@ class MonoVisionImuFrontend : public VisionImuFrontend {
   FeatureDetector::UniquePtr feature_detector_;
 
   Camera::ConstPtr mono_camera_;
+
+  std::optional<gtsam::Pose3> frame_relative_pose_km1_k_;
+
+  std::vector<ImuPacketCache> imu_packet_cache_;
+  FrameRelativePoseCache frame_relative_pose_cache_km1_k_;
 };
 
 }  // namespace VIO

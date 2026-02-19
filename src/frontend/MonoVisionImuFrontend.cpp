@@ -94,6 +94,7 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::bootstrapSpinMono(
                                               *mono_frame_lkf_,
                                               nullptr,
                                               input->getImuAccGyrs(),
+                                              std::nullopt,
                                               cv::Mat(),
                                               getTrackerInfo());
 }
@@ -116,6 +117,10 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::nominalSpinMono(
   // auto tic_full_preint = utils::Timer::tic();
   const ImuFrontend::PimPtr& pim = imu_frontend_->preintegrateImuMeasurements(
       input->getImuStamps(), input->getImuAccGyrs());
+
+  const auto& imu_stamps = input->getImuStamps();
+  LOG(INFO) << "Preintegrated IMU measurements for frame " << k << " with " << imu_stamps.cols() << " IMU measurements.";
+
   CHECK(pim);
   const gtsam::Rot3 body_R_cam = mono_camera_->getBodyPoseCam().rotation();
   const gtsam::Rot3 cam_R_body = body_R_cam.inverse();
@@ -139,6 +144,25 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::nominalSpinMono(
   if (VLOG_IS_ON(5))
     MonoVisionImuFrontend::printStatusMonoMeasurements(
         *status_mono_measurements);
+
+  // Cache raw IMU packets per frame for downstream/debug usage.
+  imu_packet_cache_.push_back(
+      {mono_frame_k.timestamp_, imu_stamps, input->getImuAccGyrs()});
+  if (!imu_packet_cache_.empty()) {
+    const auto& first_packet = imu_packet_cache_.front();
+    const auto& last_packet = imu_packet_cache_.back();
+    const auto first_cols = first_packet.imu_stamps.cols();
+    const auto last_cols = last_packet.imu_stamps.cols();
+    if (first_cols > 0 && last_cols > 0) {
+      const auto dt_ns = last_packet.imu_stamps(0, last_cols - 1) -
+                         first_packet.imu_stamps(0, 0);
+      size_t total_imu = 0;
+      for (const auto& pkt : imu_packet_cache_) {
+        total_imu += static_cast<size_t>(pkt.imu_stamps.cols());
+      }
+      LOG(INFO) << "Cached " << total_imu << " IMU measurements over " << UtilsNumerical::NsecToSec(dt_ns) << " seconds.";
+    }
+  }
 
   if (mono_frame_km1_->isKeyframe_) {
     CHECK_EQ(mono_frame_lkf_->timestamp_, mono_frame_km1_->timestamp_);
@@ -168,9 +192,34 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::nominalSpinMono(
     // Record keyframe rate timing
     timing_stats_keyframe_rate.AddSample(utils::Timer::toc(start_time).count());
 
+    if (!imu_packet_cache_.empty()) {
+      const auto& last_packet = imu_packet_cache_.back();
+      const auto last_cols = last_packet.imu_stamps.cols();
+      if (last_cols > 0) {
+        const auto last_imu_time_ns =
+            last_packet.imu_stamps(0, last_cols - 1);
+        LOG(INFO) << "Keyframe timestamp: " << mono_frame_lkf_->timestamp_
+                  << " last IMU timestamp: " << last_imu_time_ns;
+      }
+    }
+
     // Return the output of the Frontend for the others.
     // We have a keyframe, so We fill frame_lkf_ with the newest keyframe
     VLOG(2) << "Frontend output is a keyframe: pushing to output callbacks.";
+    std::vector<ImuPacketCache> imu_packet_cache = imu_packet_cache_;
+    // Clear cached IMU packets once a keyframe is emitted.
+    imu_packet_cache_.clear();
+    if (frame_relative_pose_km1_k_) {
+      frame_relative_pose_cache_km1_k_.push_back(
+          FrameRelativePoseStamped{mono_frame_k.timestamp_,
+                                   *frame_relative_pose_km1_k_});
+    }
+    std::optional<FrameRelativePoseCache> frame_relative_pose_cache_km1_k;
+    if (!frame_relative_pose_cache_km1_k_.empty()) {
+      frame_relative_pose_cache_km1_k =
+          std::move(frame_relative_pose_cache_km1_k_);
+      frame_relative_pose_cache_km1_k_.clear();
+    }
     return std::make_unique<MonoFrontendOutput>(
         frontend_state_ == FrontendState::Nominal,
         status_mono_measurements,
@@ -178,13 +227,22 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::nominalSpinMono(
         *mono_frame_lkf_,
         pim,
         input->getImuAccGyrs(),
+        std::optional<std::vector<ImuPacketCache>>(std::move(imu_packet_cache)),
         feature_tracks,
         getTrackerInfo(),
         getExternalOdometryRelativeBodyPose(input.get()),
-        getExternalOdometryWorldVelocity(input.get()));
+        getExternalOdometryWorldVelocity(input.get()),
+        std::move(frame_relative_pose_cache_km1_k));
   } else {
     // Record frame rate timing
     timing_stats_frame_rate.AddSample(utils::Timer::toc(start_time).count());
+
+    // Cache non-keyframe relative pose if available.
+    if (frame_relative_pose_km1_k_) {
+      frame_relative_pose_cache_km1_k_.push_back(
+          FrameRelativePoseStamped{mono_frame_k.timestamp_,
+                                   *frame_relative_pose_km1_k_});
+    }
 
     // TODO(nathan) unify returning output packets
     // We don't have a keyframe, so instead we forward the newest frame in this
@@ -196,8 +254,13 @@ MonoFrontendOutput::UniquePtr MonoVisionImuFrontend::nominalSpinMono(
                                                 *mono_frame_km1_,
                                                 pim,
                                                 input->getImuAccGyrs(),
+                                                std::optional<std::vector<ImuPacketCache>>(
+                                                    imu_packet_cache_),
                                                 feature_tracks,
-                                                getTrackerInfo());
+                                                getTrackerInfo(),
+                                                std::nullopt,
+                                                std::nullopt,
+                                                std::nullopt);
   }
 }
 
@@ -255,9 +318,26 @@ StatusMonoMeasurementsPtr MonoVisionImuFrontend::processFrame(
   }
   VLOG(2) << "Finished feature tracking.";
 
+  frame_relative_pose_km1_k_.reset();
+
   // TODO(marcus): need another structure for monocular slam
   tracker_status_summary_.kfTrackingStatus_mono_ = TrackingStatus::INVALID;
   tracker_status_summary_.kfTrackingStatus_stereo_ = TrackingStatus::DISABLED;
+  frame_relative_pose_km1_k_ = gtsam::Pose3();  // default to identity if not set in outlier rejection
+  // { // every frame, we can compute the relative pose between the current frame and the last frame (no imu guidence)
+  //   TrackingStatusPose status_pose_km1k;
+  //   gtsam::Rot3 km1_R_k = gtsam::Rot3(keyframe_R_cur_frame);
+  //   // undistorted bearing
+  //   outlierRejectionMono(km1_R_k, // without a rotation init, outlierRejectionMono would change to 5-point RANSAC
+  //                        mono_frame_km1_.get(),
+  //                        mono_frame_k_.get(),
+  //                        &status_pose_km1k);
+  //   frame_relative_pose_km1_k_ = status_pose_km1k.second;
+  //     LOG(INFO) << "Frame relative pose km1_k: " << status_pose_km1k.second;
+  //   // how to compute the noise model for this factor?
+  //     frame_relative_pose_km1_k_ = status_pose_km1k.second; //TODO: check since current function is based on keyframe
+
+  // }
 
   MonoMeasurements smart_mono_measurements;
 

@@ -42,6 +42,7 @@
 #include "kimera-vio/backend/VioBackend-definitions.h"
 #include "kimera-vio/backend/VioBackendParams.h"
 #include "kimera-vio/imu-frontend/ImuFrontend-definitions.h"
+#include "kimera-vio/imu-frontend/ImuPacketCache.h"
 #include "online_fgo_core/integration/KimeraIntegrationInterface.h"
 
 namespace VIO {

@@ -17,11 +17,14 @@
 #include <gtsam/geometry/StereoPoint2.h>
 
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "kimera-vio/frontend/Camera.h"
 #include "kimera-vio/frontend/FrontendOutputPacketBase.h"
 #include "kimera-vio/frontend/MonoImuSyncPacket.h"
 #include "kimera-vio/frontend/VisionImuFrontendParams.h"
+#include "kimera-vio/imu-frontend/ImuPacketCache.h"
 
 namespace VIO {
 
@@ -46,10 +49,13 @@ struct MonoFrontendOutput : public FrontendOutputPacketBase {
       const Frame& frame_lkf,
       const ImuFrontend::PimPtr& pim,
       const ImuAccGyrS& imu_acc_gyrs,
+      std::optional<std::vector<ImuPacketCache>> imu_packet_cache,
       const cv::Mat& feature_tracks,
       const DebugTrackerInfo& debug_tracker_info,
       std::optional<gtsam::Pose3> lkf_body_Pose_kf_body = std::nullopt,
-      std::optional<gtsam::Velocity3> body_world_Vel_body = std::nullopt)
+      std::optional<gtsam::Velocity3> body_world_Vel_body = std::nullopt,
+      std::optional<FrameRelativePoseCache> frame_relative_pose_cache_km1_k =
+          std::nullopt)
       : FrontendOutputPacketBase(frame_lkf.timestamp_,
                                  is_keyframe,
                                  FrontendType::kMonoImu,
@@ -57,7 +63,9 @@ struct MonoFrontendOutput : public FrontendOutputPacketBase {
                                  imu_acc_gyrs,
                                  debug_tracker_info,
                                  lkf_body_Pose_kf_body,
-                                 body_world_Vel_body),
+                                 body_world_Vel_body,
+                                 std::move(frame_relative_pose_cache_km1_k),
+                                 std::move(imu_packet_cache)),
         status_mono_measurements_(status_mono_measurements),
         b_Pose_cam_rect_(b_Pose_cam_rect),
         frame_lkf_(frame_lkf),
