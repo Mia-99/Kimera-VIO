@@ -317,7 +317,9 @@ class VioBackend {
       const ImuFrontend::PimPtr& pim,
       const ImuAccGyrS& imu_acc_gyrs,  // Raw IMU data for omega extraction
       const std::optional<gtsam::Pose3>& body_lkf_OdomPose_body_kf,
-      const std::optional<gtsam::Vector3>& body_kf_world_OdomVel_body_kf);
+      const std::optional<gtsam::Vector3>& body_kf_world_OdomVel_body_kf,
+      const std::optional<FrameRelativePoseCache>& frame_relative_pose_cache_km1_k,
+      const std::optional<std::vector<ImuPacketCache>>& imu_packet_cache);
 
   // Add initial prior factors.
   void addInitialPriorFactors(const FrameId& frame_id);
